@@ -36,6 +36,9 @@ On Linux or macOS, activate the environment with `source .venv/bin/activate`.
 pytest
 ```
 
+netQMPIVis has its own tests: run the same command in `src/netQMPIVis`. On GitHub, the
+[Tests](.github/workflows/tests.yml) action runs both on every change to `main`.
+
 ## Documentation
 
 Generated from the docstrings of the code with [Sphinx](https://www.sphinx-doc.org/):

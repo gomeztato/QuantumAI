@@ -1,0 +1,48 @@
+# Runs the tests of the project and of netQMPIVis on every change to main and pull request,
+# with the oldest and a recent version of Python that each one supports.
+#
+# GHZExample is not tested here: it needs the QMIO supercomputer.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.project.name }}, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false      # a failure in one combination does not hide the others
+      matrix:
+        project:
+          - {name: quantumai, folder: ., extra: dev}
+          - {name: netQMPIVis, folder: src/netQMPIVis, extra: test}
+        python: ["3.11", "3.13"]
+        include:
+          - project: {name: netQMPIVis, folder: src/netQMPIVis, extra: test}
+            python: "3.10"
+    defaults:
+      run:
+        working-directory: ${{ matrix.project.folder }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: ${{ matrix.project.folder }}/pyproject.toml
+      - name: Install
+        run: pip install ".[${{ matrix.project.extra }}]"
+      - name: Test
+        run: python -m pytest -v
