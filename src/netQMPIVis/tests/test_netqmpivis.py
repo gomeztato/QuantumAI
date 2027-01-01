@@ -440,3 +440,60 @@ def test_loan_continues_in_next_row():
 def test_negative_columns():
     """A negative length is an error, also in the command line."""
     assert cli(["-n", "2", "-c", "-1", str(EXAMPLES / "teleport.py")]) == 2
+
+
+@pytest.mark.parametrize("columns, rows, expected", [(20, 0, [5]), (20, 2, [2, 2, 1]), (10, 4, [3, 3, 3]), (20, 9, [5]), (0, 1, [1])])
+def test_pages(columns, rows, expected):
+    """Rows are shared out among the pages, in order and without losing any.
+
+    Args:
+        columns (int): Longest row.
+        rows (int): Most rows in each page.
+        expected (list[int]): Rows of each page.
+    """
+    (program,) = trace(EXAMPLES / "qft.py", 4)
+    pages = [[t.get_text() for t in f.axes[0].texts] for f in netqmpivis.draw_pages(program, columns, rows)]
+    spans = [[t for t in page if t.startswith("Columns ")] for page in pages]
+    if columns:
+        assert [len(s) for s in spans] == expected
+        limits = [tuple(map(int, re.findall(r"\d+", t))) for page in spans for t in page]
+        assert limits[0][0] == 0 and limits[-1][1] == arrange(program).columns - 1
+        assert all(a[1] + 1 == b[0] for a, b in zip(limits, limits[1:]))
+    assert len(pages) == len(expected)
+    assert sum(page.count("M") for page in pages) == 8
+    for i, page in enumerate(pages):
+        assert page[0].endswith(f"page {i + 1} of {len(pages)}") == (len(pages) > 1)
+        assert "measurement into a classical bit" in page
+
+
+def test_files_with_pages(tmp_path):
+    """PDF and LaTeX keep all the pages in a file, and the other formats use one for each.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+    """
+    script = str(EXAMPLES / "qft.py")
+    assert cli(["-n", "3", "-r", "1", "-f", "pdf,tex,tikz,svg", "-o", str(tmp_path / "q"), script]) == 0
+    assert sorted(f.name for f in tmp_path.iterdir()) == [
+        "q.pdf", "q.tex", *(f"q_page{i}.{e}" for i in (1, 2, 3) for e in ("svg", "tikz"))]
+    assert len(re.findall(rb"/Type /Page\b", (tmp_path / "q.pdf").read_bytes())) == 3
+    assert (tmp_path / "q.tex").read_text(encoding="utf-8").count(r"\begin{tikzpicture}") == 3
+    assert cli(["-n", "3", "-r", "-1", "-o", str(tmp_path / "x.png"), script]) == 2
+
+
+def test_errors_are_listed_once():
+    """The errors only appear in the first page."""
+    def body(comm, c):
+        """Make a long circuit with a qubit that is not received.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        for _ in range(6):
+            c.h(0)
+        if comm.rank == 0:
+            comm.qsend(c, [0], 1)
+
+    pages = netqmpivis.draw_pages(layout_of(body).program, 3, 1)
+    assert [sum(t.get_text().startswith("✗") for t in f.axes[0].texts) for f in pages] == [1, 0, 0]

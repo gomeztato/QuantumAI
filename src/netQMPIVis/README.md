@@ -34,6 +34,7 @@ It creates `ghz.png` in the current folder.
 | `-o`, `--output` | File to create. Its extension sets the [format](#formats) | `<program>.png` |
 | `-f`, `--format` | One or more formats, separated by commas, instead of the extension | |
 | `-c`, `--columns` | Longest row, in columns. Longer circuits [continue below](#long-circuits); 0 is no limit | 20 |
+| `-r`, `--rows` | Most rows in each page. Longer drawings have [several pages](#long-circuits); 0 is no limit | 0 |
 | `--log-level` | `debug`, `info`, `warning` or `error` | `info` |
 
 Anything after the name of the program is passed to it as arguments. If the program creates
@@ -117,6 +118,17 @@ netqmpivis -n 3 --columns 15 examples/qft.py
 
 This example accepts the number of qubits on each rank, 2 by default. With 9 qubits in total,
 `netqmpivis -n 3 examples/qft.py 3` has 96 columns, in 5 rows.
+
+Drawings with many rows do not fit in a page. Use `--rows` to share them out among several:
+
+```bash
+netqmpivis -n 4 --rows 2 -f pdf,png examples/qft.py
+```
+
+- **PDF and `.tex`:** a single file with all the pages.
+- **Other formats:** one file per page, such as `qft_page1.png`, `qft_page2.png`...
+
+Each page has its number in the title and its own legend.
 
 ## Finding errors
 

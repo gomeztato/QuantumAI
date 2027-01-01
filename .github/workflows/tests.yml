@@ -82,11 +82,13 @@ jobs:
             echo "$file: $rows rows"
             test "$rows" -gt 1
           done
+          netqmpivis -n 4 -r 2 -f tex -o drawings/qft_pages examples/qft.py 2
           cd drawings
           # Also as part of another document, as the README explains
           printf '%s\n' '\documentclass{article}' '\usepackage{tikz}' '\usepackage{graphicx}' '\begin{document}' \
             '\resizebox{\linewidth}{!}{\input{ghz.tikz}}' '\end{document}' > included.tex
           for file in *.tex; do pdflatex -interaction=nonstopmode -halt-on-error "$file"; done
+          grep "qft_pages.pdf (3 pages" qft_pages.log
       - uses: actions/upload-artifact@v7
         with:
           name: tikz-drawings

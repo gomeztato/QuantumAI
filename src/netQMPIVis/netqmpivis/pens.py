@@ -358,26 +358,32 @@ class TikzPen(Pen):
         symbols = sorted(cls._LATEX, key=len, reverse=True)
         return re.sub("|".join(map(re.escape, symbols)), lambda m: cls._LATEX[m.group()], text)
 
-    def code(self, standalone=False):
+    def code(self):
         """Get the result.
 
-        Args:
-            standalone (bool): Whether to write a complete document instead of only the picture.
-
         Returns:
-            str: LaTeX code.
+            str: A ``tikzpicture``.
         """
         left, right, bottom, top = self._box
         ordered = [code for _, code in sorted(self._items, key=lambda item: item[0])]
         used = "\n".join(ordered)
         colors = [rf"  \definecolor{{{name}}}{{HTML}}{{{value[1:].upper()}}}" for value, name in self._colors.items()
                   if value.startswith("#") and name in used]
-        picture = "\n".join([
+        return "\n".join([
             r"% Created by netQMPIVis. It needs \usepackage{tikz}. To resize it, change x and y.",
             rf"\begin{{tikzpicture}}[x={INCHES}in, y={INCHES}in, inner sep=1pt]", *colors,
             rf"  \useasboundingbox {self._point(left, bottom)} rectangle {self._point(right, top)};",
             *("  " + line for line in ordered), r"\end{tikzpicture}", ""])
-        if not standalone:
-            return picture
-        return "\n".join([r"\documentclass[tikz]{standalone}", r"\begin{document}", picture.rstrip(),
-                          r"\end{document}", ""])
+
+
+def latex_document(pictures):
+    """Write a LaTeX document in which each picture is a page of its size.
+
+    Args:
+        pictures (list[str]): Code of each ``tikzpicture``.
+
+    Returns:
+        str: LaTeX code.
+    """
+    return "\n".join([r"\documentclass[tikz]{standalone}", r"\begin{document}", *(p.rstrip() for p in pictures),
+                      r"\end{document}", ""])

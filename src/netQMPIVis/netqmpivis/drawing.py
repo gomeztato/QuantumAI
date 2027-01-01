@@ -3,11 +3,13 @@ import math
 from fractions import Fraction
 from pathlib import Path
 
+from matplotlib.backends.backend_pdf import PdfPages
+
 from netqmpi.sdk.operations import (
     Barrier, ClassicalControlledGate, ControlledGate, Gate, Measure, Reset,
 )
 from netqmpivis.layout import arrange, sends
-from netqmpivis.pens import INCHES, MatplotlibPen, TikzPen
+from netqmpivis.pens import INCHES, MatplotlibPen, TikzPen, latex_document
 from netqmpivis.tracer import trace
 
 INK, MUTED, WIRE, BAND = "#191919", "#666666", "#9c9c9c", "#f4f5f7"
@@ -364,55 +366,78 @@ def _legend(layout):
     ) if kind in kinds]
 
 
-def _compose(program, make_pen, columns):
-    """Draw a program with a pen: title, errors, circuit and legend.
+def _share(total, limit):
+    """Share out some elements among as few groups as possible, of similar size.
+
+    Args:
+        total (int): Number of elements.
+        limit (int): Largest size of a group, or 0 if there is no limit.
+
+    Returns:
+        list[tuple[int, int]]: First element of each group and the one after its last.
+
+    Raises:
+        ValueError: If the limit is negative.
+    """
+    if limit < 0:
+        raise ValueError("the number of columns and rows cannot be negative")
+    count = max(1, math.ceil(total / limit)) if limit else 1
+    limits = [math.ceil(i * total / count) for i in range(count + 1)]
+    return list(zip(limits, limits[1:]))
+
+
+def _compose(program, make_pen, columns, rows):
+    """Draw a program with as many pages as needed.
+
+    Each page has a title, some rows of the circuit and the legend. The errors are listed in
+    the first one.
 
     Args:
         program (netqmpivis.tracer.Program): Program to draw.
-        make_pen (Callable): Creates the pen, given the left, right, bottom and top of the page.
+        make_pen (Callable): Creates the pen of a page, given its left, right, bottom and top.
         columns (int): Longest row, or 0 if there is no limit.
+        rows (int): Most rows in a page, or 0 if there is no limit.
 
     Returns:
-        netqmpivis.pens.Pen: The pen, after drawing.
-
-    Raises:
-        ValueError: If ``columns`` is negative.
+        list[netqmpivis.pens.Pen]: The pen of each page, after drawing.
     """
-    if columns < 0:
-        raise ValueError("the number of columns cannot be negative")
     layout = arrange(program)
-    # As few rows as possible. Their lengths differ in one column at most
-    count = max(1, math.ceil(layout.columns / columns)) if columns else 1
-    limits = [math.ceil(i * layout.columns / count) for i in range(count + 1)]
-    spans = list(zip(limits, limits[1:]))
+    spans = _share(layout.columns, columns)
+    pages = _share(len(spans), rows)
+    name = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
     length = max(last - first for first, last in spans)
-    title = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
-    rows = len(layout.wires) + GAP * (len(program.circuits) - 1)
+    wires = len(layout.wires) + GAP * (len(program.circuits) - 1)
     margin, edge = MARGIN / INCHES, .55         # edge: top of the first band
-    top = edge + .73 + LINE * len(layout.problems)
-    height = rows * ROW + .3                    # from the top of the first band to the bottom of the last
-    label = LINE if count > 1 else 0      # space for the columns of each row
+    height = wires * ROW + .3                   # from the top of the first band to the bottom of the last
+    label = LINE if len(spans) > 1 else 0       # space for the columns of each row
     step = height + label + .3
-    bottom = edge - step * count + .3     # bottom of the last band of the last row
-    # The width of the texts is not known, so it is estimated
-    width = max(length + LEFT + .2, 7.7, .2 * len(title), *(.125 * len(p) for p in layout.problems))
-    pen = make_pen((-LEFT - margin, width - LEFT + margin, bottom - .16 - LINE * len(_legend(layout)), top))
 
-    pen.text(-LEFT, top - .16, title, 12, INK, align="left", valign="top", bold=True)
-    for i, problem in enumerate(layout.problems):
-        pen.text(-LEFT, top - .61 - LINE * i, "✗ " + problem, 8.5, PROBLEM, align="left", valign="top")
-    for i, (first, last) in enumerate(spans):
-        shift = i * step + label
-        if label:
-            pen.text(-LEFT, edge - shift + .05, f"Columns {first} to {last - 1}", 7.5, MUTED, align="left", valign="bottom")
-        canvas = _Canvas(pen, layout, first, last, shift)
-        canvas.render()
-    canvas.legend(-LEFT, bottom - .2)
-    return pen
+    pens = []
+    for number, (start, stop) in enumerate(pages):
+        title = name + (f", page {number + 1} of {len(pages)}" if len(pages) > 1 else "")
+        problems = layout.problems if number == 0 else []
+        top = edge + .73 + LINE * len(problems)
+        bottom = edge - step * (stop - start) + .3          # bottom of the last band of the last row
+        # The width of the texts is not known, so it is estimated
+        width = max(length + LEFT + .2, 7.7, .2 * len(title), *(.125 * len(p) for p in problems))
+        pen = make_pen((-LEFT - margin, width - LEFT + margin, bottom - .16 - LINE * len(_legend(layout)), top))
+
+        pen.text(-LEFT, top - .16, title, 12, INK, align="left", valign="top", bold=True)
+        for i, problem in enumerate(problems):
+            pen.text(-LEFT, top - .61 - LINE * i, "✗ " + problem, 8.5, PROBLEM, align="left", valign="top")
+        for i, (first, last) in enumerate(spans[start:stop]):
+            shift = i * step + label
+            if label:
+                pen.text(-LEFT, edge - shift + .05, f"Columns {first} to {last - 1}", 7.5, MUTED, align="left", valign="bottom")
+            canvas = _Canvas(pen, layout, first, last, shift)
+            canvas.render()
+        canvas.legend(-LEFT, bottom - .2)
+        pens.append(pen)
+    return pens
 
 
 def draw_program(program, columns=COLUMNS):
-    """Draw one distributed circuit with matplotlib.
+    """Draw one distributed circuit with matplotlib, in a single figure.
 
     Args:
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
@@ -421,10 +446,24 @@ def draw_program(program, columns=COLUMNS):
     Returns:
         matplotlib.figure.Figure: The drawing.
     """
-    return _compose(program, MatplotlibPen, columns).figure
+    return draw_pages(program, columns)[0]
 
 
-def to_tikz(program, standalone=False, columns=COLUMNS):
+def draw_pages(program, columns=COLUMNS, rows=0):
+    """Draw one distributed circuit with matplotlib, in one or more figures.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
+        columns (int): Longest row, as in :func:`draw_program`.
+        rows (int): Most rows in each figure. With 0 there is no limit.
+
+    Returns:
+        list[matplotlib.figure.Figure]: The drawings, in order.
+    """
+    return [pen.figure for pen in _compose(program, MatplotlibPen, columns, rows)]
+
+
+def to_tikz(program, standalone=False, columns=COLUMNS, rows=0):
     """Draw one distributed circuit as TikZ code.
 
     Args:
@@ -432,15 +471,35 @@ def to_tikz(program, standalone=False, columns=COLUMNS):
         standalone (bool): Whether to write a complete LaTeX document, which can be compiled
             as it is, instead of only the ``tikzpicture``.
         columns (int): Longest row, as in :func:`draw_program`.
+        rows (int): Most rows in each picture, as in :func:`draw_pages`. In a complete
+            document, each picture is a page.
 
     Returns:
-        str: LaTeX code.
+        str: LaTeX code, with one or more pictures.
     """
-    return _compose(program, lambda box: TikzPen(box, COLORS), columns).code(standalone)
+    pictures = _tikz_pages(program, columns, rows)
+    return latex_document(pictures) if standalone else "\n".join(pictures)
 
 
-def save(program, path, columns=COLUMNS):
+def _tikz_pages(program, columns, rows):
+    """Write the TikZ code of each page.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program.
+        columns (int): Longest row.
+        rows (int): Most rows in each page.
+
+    Returns:
+        list[str]: One ``tikzpicture`` per page.
+    """
+    return [pen.code() for pen in _compose(program, lambda box: TikzPen(box, COLORS), columns, rows)]
+
+
+def save(program, path, columns=COLUMNS, rows=0):
     """Draw one distributed circuit and save it.
+
+    If there are several pages, ``.pdf`` and ``.tex`` files contain all of them. In the other
+    formats there is one file per page, with ``_page1``, ``_page2``... added to its name.
 
     Args:
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
@@ -448,6 +507,10 @@ def save(program, path, columns=COLUMNS):
             the format. ``.tikz`` only has the picture, to include it in a document with
             ``\\input``, and ``.tex`` is a complete document.
         columns (int): Longest row, as in :func:`draw_program`.
+        rows (int): Most rows in each page, as in :func:`draw_pages`.
+
+    Returns:
+        list[pathlib.Path]: Files created.
 
     Raises:
         ValueError: If the extension is not supported.
@@ -456,14 +519,27 @@ def save(program, path, columns=COLUMNS):
     suffix = path.suffix.lower()
     if suffix not in FORMATS:
         raise ValueError(f"unknown format '{path.suffix}' in {path.name}. Use one of: {', '.join(FORMATS)}")
-    if suffix in (".tikz", ".tex"):
-        path.write_text(to_tikz(program, suffix == ".tex", columns), encoding="utf-8", newline="\n")
-        return
-    options = {"pil_kwargs": {"quality": 95}} if suffix in (".jpg", ".jpeg") else {}
-    draw_program(program, columns).savefig(path, dpi=150, bbox_inches="tight", pad_inches=.05, **options)
+    if suffix == ".tex":
+        path.write_text(to_tikz(program, True, columns, rows), encoding="utf-8", newline="\n")
+        return [path]
+    options = {"dpi": 150, "bbox_inches": "tight", "pad_inches": .05}
+    if suffix == ".pdf":
+        with PdfPages(path) as document:
+            for figure in draw_pages(program, columns, rows):
+                document.savefig(figure, **options)
+        return [path]
+
+    pages = _tikz_pages(program, columns, rows) if suffix == ".tikz" else draw_pages(program, columns, rows)
+    files = [path] if len(pages) == 1 else [path.with_stem(f"{path.stem}_page{i + 1}") for i in range(len(pages))]
+    for file, page in zip(files, pages):
+        if suffix == ".tikz":
+            file.write_text(page, encoding="utf-8", newline="\n")
+        else:
+            page.savefig(file, **options, **({"pil_kwargs": {"quality": 95}} if suffix in (".jpg", ".jpeg") else {}))
+    return files
 
 
-def draw(program, size, output=None, args=(), columns=COLUMNS):
+def draw(program, size, output=None, args=(), columns=COLUMNS, rows=0):
     """Trace a netQMPI program and draw its circuits.
 
     Args:
@@ -473,15 +549,16 @@ def draw(program, size, output=None, args=(), columns=COLUMNS):
             several circuits, a number is added to each name. If it is ``None``, nothing is saved.
         args (Sequence[str]): Arguments for the program.
         columns (int): Longest row, as in :func:`draw_program`.
+        rows (int): Most rows in each page, as in :func:`draw_pages`.
 
     Returns:
-        list[matplotlib.figure.Figure]: One drawing per distributed circuit.
+        list[matplotlib.figure.Figure]: The drawings: one per circuit, or one per page.
     """
     programs = trace(program, size, args)
     if output is not None:
         for item, path in zip(programs, output_paths(output, len(programs))):
-            save(item, path, columns)
-    return [draw_program(item, columns) for item in programs]
+            save(item, path, columns, rows)
+    return [figure for item in programs for figure in draw_pages(item, columns, rows)]
 
 
 def output_paths(output, count):
