@@ -112,8 +112,8 @@ class Layout:
 
     @property
     def problems(self):
-        """list[str]: Communications that could not take place, without repetitions."""
-        return list(dict.fromkeys(e.problem for e in self.events if e.problem))
+        """list[str]: Errors of the program and of its communications, without repetitions."""
+        return list(dict.fromkeys([*self.program.problems, *(e.problem for e in self.events if e.problem)]))
 
 
 def _walk(container, label=""):

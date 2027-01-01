@@ -159,7 +159,8 @@ Each page has its number in the title and its own legend.
 
 Programs with communication errors are also drawn, with the errors in red. It detects a
 qubit that is sent but not received, or the opposite, a rank that does not call a collective
-operation, and ranks that wait for each other.
+operation, ranks that wait for each other, and ranks that create a different number of
+circuits.
 
 ```text
 $ netqmpivis -n 2 examples/missing_recv.py
@@ -169,8 +170,8 @@ WARNING: rank 0 sends qubit 0 to rank 1, which does not receive it
 
 ![Program with a qubit that is not received](images/missing_recv.png)
 
-The exit code is 0 if everything is correct, 1 if some communication cannot take place and 2
-if the program cannot be drawn.
+The exit code is 0 if everything is correct, 1 if the program has any of these errors and 2 if
+it cannot be drawn.
 
 ## Classical bits
 

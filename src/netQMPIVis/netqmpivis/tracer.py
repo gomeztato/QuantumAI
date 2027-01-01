@@ -30,11 +30,13 @@ class Program:
         name (str): Name shown in the drawing.
         size (int): Number of ranks.
         circuits (dict[int, netqmpi.sdk.circuit.Circuit]): Circuit of each rank.
+        problems (tuple[str, ...]): Errors of the program as a whole.
     """
 
     name: str
     size: int
     circuits: dict
+    problems: tuple = ()
 
 
 def _not_translated(self, op):
@@ -200,8 +202,10 @@ def trace(program, size, args=(), name=None):
     created = [len(circuits) for circuits in ranks]
     if not any(created):
         raise TraceError("the program does not create any circuit")
+    problems = ()
     if len(set(created)) != 1:
-        log.warning("The ranks create a different number of circuits, %s: netQMPI would reject it", created)
+        counts = ", ".join(f"rank {rank} creates {n}" for rank, n in enumerate(created))
+        problems = (f"the ranks do not create the same number of circuits: {counts}",)
     return [Program(name if max(created) == 1 else f"{name} ({i + 1} of {max(created)})", size,
-                    {rank: circuits[i] for rank, circuits in enumerate(ranks) if i < len(circuits)})
+                    {rank: circuits[i] for rank, circuits in enumerate(ranks) if i < len(circuits)}, problems)
             for i in range(max(created))]

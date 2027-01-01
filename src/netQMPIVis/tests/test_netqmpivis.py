@@ -599,3 +599,23 @@ def test_page_with_strange_name():
     reader = PageReader(netqmpivis.to_html(program))
     assert reader.title == f"{name}, 1 rank"
     assert sum(tag == "script" for tag, _ in reader.elements) == 2
+
+
+def test_different_number_of_circuits(tmp_path, caplog):
+    """It is an error of the program: it is drawn, explained once and changes the exit code.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+        caplog (pytest.LogCaptureFixture): Captures the messages.
+    """
+    script = tmp_path / "program.py"
+    script.write_text("def main(env):\n    with env.comm:\n"
+                      "        for _ in range(2 - env.comm.rank):\n            env.create_circuit(1, 1).h(0)\n", encoding="utf-8")
+    text = "the ranks do not create the same number of circuits: rank 0 creates 2, rank 1 creates 1"
+    assert cli(["-n", "2", "-o", str(tmp_path / "a.svg"), str(script)]) == 1
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [text]
+    assert (tmp_path / "a_1.svg").exists() and (tmp_path / "a_2.svg").exists()
+    first, second = trace(script, 2)
+    assert set(first.circuits) == {0, 1} and set(second.circuits) == {0}
+    texts = [t.get_text() for t in netqmpivis.draw_program(second).axes[0].texts]
+    assert "✗ " + text in texts and "communication with an error" not in texts

@@ -357,7 +357,7 @@ def _legend(layout):
     kinds = {event.kind for event in layout.events if not event.problem or event.kind in ("expose", "unexpose")}
     if any(isinstance(op, Measure) for event in layout.events for op in event.ops.values()):
         kinds.add("measure")
-    if layout.problems:
+    if any(event.problem for event in layout.events):
         kinds.add("problem")
     return [(kind, label) for kind, label in (
         ("measure", "measurement into a classical bit"),

@@ -64,8 +64,8 @@ def main(argv=None):
         argv (list[str] | None): Arguments. By default, those of the process.
 
     Returns:
-        int: Exit code: 0 if everything is correct, 1 if some communication cannot take
-        place (it is drawn anyway) and 2 if the program cannot be drawn.
+        int: Exit code: 0 if everything is correct, 1 if the program has errors (it
+        is drawn anyway) and 2 if the program cannot be drawn.
     """
     args = parse_args(argv)
     logging.basicConfig(format="%(levelname)s: %(message)s")
@@ -88,7 +88,7 @@ def main(argv=None):
     except (TraceError, ValueError, OSError) as error:
         log.error("%s", error)
         return 2
-    for problem in problems:
+    for problem in dict.fromkeys(problems):
         log.warning("%s", problem)
     return 1 if problems else 0
 
