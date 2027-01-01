@@ -33,6 +33,12 @@ Reference of [netQMPIVis](../netqmpivis.md).
 .. automodule:: netqmpivis.pens
 ```
 
+## netqmpivis.web
+
+```{eval-rst}
+.. automodule:: netqmpivis.web
+```
+
 ## netqmpivis.cli
 
 ```{eval-rst}

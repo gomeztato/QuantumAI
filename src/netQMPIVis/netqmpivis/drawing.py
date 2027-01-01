@@ -1,4 +1,4 @@
-"""Draws distributed programs, as images or as TikZ code."""
+"""Draws distributed programs, as images, TikZ code or web pages."""
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -9,8 +9,9 @@ from netqmpi.sdk.operations import (
     Barrier, ClassicalControlledGate, ControlledGate, Gate, Measure, Reset,
 )
 from netqmpivis.layout import arrange, sends
-from netqmpivis.pens import INCHES, MatplotlibPen, TikzPen, latex_document
+from netqmpivis.pens import INCHES, MatplotlibPen, SvgPen, TikzPen, latex_document
 from netqmpivis.tracer import trace
+from netqmpivis.web import event_data, page
 
 INK, MUTED, WIRE, BAND = "#191919", "#666666", "#9c9c9c", "#f4f5f7"
 TRANSFER, EXPOSE, PROBLEM = "#257de0", "#f47230", "#dc3c3d"
@@ -29,7 +30,7 @@ COLORS = {INK: "nqInk", MUTED: "nqMuted", WIRE: "nqWire", BAND: "nqBand", TRANSF
 #: Longest row, in columns. Longer circuits continue in another row, below.
 COLUMNS = 20
 #: Formats that can be created, by the extension of the file.
-FORMATS = (".png", ".jpg", ".jpeg", ".pdf", ".svg", ".tikz", ".tex")
+FORMATS = (".png", ".jpg", ".jpeg", ".pdf", ".svg", ".tikz", ".tex", ".html")
 
 
 def format_angle(value):
@@ -329,9 +330,10 @@ class _Canvas:
     def render(self):
         """Draw the chosen columns."""
         self.background()
-        for event in self.layout.events:
+        for number, event in enumerate(self.layout.events):
             if not self.first <= event.column < self.last:
                 continue
+            self.pen.tag = number
             x = event.column - self.first + .5
             if event.kind in ("transfer", "bits"):
                 self.transfer(x, event)
@@ -340,6 +342,7 @@ class _Canvas:
                 self.local(x, rank, op, event.rows[rank])
             else:
                 self.window(x, event)
+        self.pen.tag = None
 
 
 def _legend(layout):
@@ -495,6 +498,45 @@ def _tikz_pages(program, columns, rows):
     return [pen.code() for pen in _compose(program, lambda box: TikzPen(box, COLORS), columns, rows)]
 
 
+def to_html(program):
+    """Draw one distributed circuit as an interactive web page.
+
+    The circuit is always in a single row, which can be moved and enlarged.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
+
+    Returns:
+        str: HTML code of a page that does not need any other file.
+    """
+    layout = arrange(program)
+    wires = len(layout.wires) + GAP * (len(program.circuits) - 1)
+    edge = .35          # column where the names end and the circuit begins
+    top, bottom = .7, .7 - (wires * ROW + .6)
+    names = SvgPen((-LEFT, -edge, bottom, top), COLORS)
+    _Canvas(names, layout, 0, layout.columns).background()
+
+    circuit = SvgPen((-edge, layout.columns + .2, bottom, top), COLORS)
+    canvas = _Canvas(circuit, layout, 0, layout.columns)
+    canvas.render()
+    circuit.area(0, bottom, top, layer=.5, id="now")            # column of the current step
+    for number, event in enumerate(layout.events):
+        ys = [canvas.y(rank, wire) for rank, used in event.rows.items() for wire in used]
+        if ys:
+            circuit.tag = number
+            circuit.area(event.column, min(ys) - ROW / 2, max(ys) + ROW / 2, class_="hit")
+    circuit.tag = None
+
+    entries, legend = _legend(layout), None
+    if entries:
+        # The width of the texts is not known, so it is estimated
+        right = .9 + .11 * max(len(label) for _, label in entries)
+        legend = SvgPen((-.05, right, -LINE * (len(entries) - 1) - .2, .2), COLORS)
+        _Canvas(legend, layout, 0, 0).legend(0, 0)
+    title = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
+    return page(title, layout, event_data(layout, format_angle), names, circuit, legend)
+
+
 def save(program, path, columns=COLUMNS, rows=0):
     """Draw one distributed circuit and save it.
 
@@ -505,7 +547,8 @@ def save(program, path, columns=COLUMNS, rows=0):
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
         path (str | pathlib.Path): File to create. Its extension, one of :data:`FORMATS`, sets
             the format. ``.tikz`` only has the picture, to include it in a document with
-            ``\\input``, and ``.tex`` is a complete document.
+            ``\\input``, and ``.tex`` is a complete document. ``.html`` is an interactive
+            page, as in :func:`to_html`, without rows or pages.
         columns (int): Longest row, as in :func:`draw_program`.
         rows (int): Most rows in each page, as in :func:`draw_pages`.
 
@@ -519,8 +562,9 @@ def save(program, path, columns=COLUMNS, rows=0):
     suffix = path.suffix.lower()
     if suffix not in FORMATS:
         raise ValueError(f"unknown format '{path.suffix}' in {path.name}. Use one of: {', '.join(FORMATS)}")
-    if suffix == ".tex":
-        path.write_text(to_tikz(program, True, columns, rows), encoding="utf-8", newline="\n")
+    if suffix in (".tex", ".html"):
+        text = to_html(program) if suffix == ".html" else to_tikz(program, True, columns, rows)
+        path.write_text(text, encoding="utf-8", newline="\n")
         return [path]
     options = {"dpi": 150, "bbox_inches": "tight", "pad_inches": .05}
     if suffix == ".pdf":

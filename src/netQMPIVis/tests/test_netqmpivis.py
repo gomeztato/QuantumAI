@@ -1,5 +1,7 @@
 """Tests of netQMPIVis."""
+import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -198,7 +200,7 @@ def test_legend_fits():
 
 @pytest.mark.parametrize("suffix, start", [
     (".png", b"\x89PNG"), (".jpg", b"\xff\xd8\xff"), (".jpeg", b"\xff\xd8\xff"), (".pdf", b"%PDF"), (".svg", b"<?xml"),
-    (".tikz", b"% Created by netQMPIVis"), (".tex", b"\\documentclass")])
+    (".tikz", b"% Created by netQMPIVis"), (".tex", b"\\documentclass"), (".html", b"<!DOCTYPE html>")])
 def test_formats(tmp_path, suffix, start):
     """The extension sets the format of the file.
 
@@ -497,3 +499,103 @@ def test_errors_are_listed_once():
 
     pages = netqmpivis.draw_pages(layout_of(body).program, 3, 1)
     assert [sum(t.get_text().startswith("✗") for t in f.axes[0].texts) for f in pages] == [1, 0, 0]
+
+
+class PageReader(HTMLParser):
+    """Reads a page, checking that its elements are well nested.
+
+    Args:
+        code (str): HTML code.
+
+    Attributes:
+        elements (list[tuple[str, dict]]): Name and attributes of each element.
+        data (dict): Description of the circuit for the page.
+        title (str): Main title.
+    """
+
+    def __init__(self, code):
+        super().__init__()
+        self.elements, self.data, self.title, self._open = [], None, "", []
+        self.feed(code)
+        assert not self._open
+
+    def handle_starttag(self, tag, attrs):
+        """Note down an element.
+
+        Args:
+            tag (str): Name.
+            attrs (list[tuple[str, str]]): Attributes.
+        """
+        self.elements.append((tag, dict(attrs)))
+        if tag not in ("meta", "input"):
+            self._open.append((tag, dict(attrs)))
+
+    def handle_startendtag(self, tag, attrs):
+        """Note down an element without content.
+
+        Args:
+            tag (str): Name.
+            attrs (list[tuple[str, str]]): Attributes.
+        """
+        self.elements.append((tag, dict(attrs)))
+
+    def handle_endtag(self, tag):
+        """Check that the element that ends is the last one that began.
+
+        Args:
+            tag (str): Name.
+        """
+        assert self._open.pop()[0] == tag
+
+    def handle_data(self, data):
+        """Keep the title and the description of the circuit.
+
+        Args:
+            data (str): Text.
+        """
+        tag, attributes = self._open[-1] if self._open else ("", {})
+        if attributes.get("id") == "data":
+            self.data = json.loads(data)
+        elif tag == "h1":
+            self.title += data
+
+
+@pytest.mark.parametrize("script, size", [("qft.py", 3), ("ghz.py", 3), ("teleport.py", 2), ("missing_recv.py", 2)])
+def test_page(script, size):
+    """The page describes every operation, each with its shapes, and loads nothing.
+
+    Args:
+        script (str): Example to draw.
+        size (int): Number of ranks.
+    """
+    (program,) = trace(EXAMPLES / script, size)
+    code, layout = netqmpivis.to_html(program), arrange(program)
+    reader = PageReader(code)
+    assert [e["column"] for e in reader.data["events"]] == [e.column for e in layout.events]
+    assert reader.data["columns"] == layout.columns
+    marked = [int(a["data-e"]) for _, a in reader.elements if "data-e" in a and a.get("class") != "hit"]
+    areas = [int(a["data-e"]) for _, a in reader.elements if a.get("class") == "hit"]
+    assert set(marked) == set(areas) == set(range(len(layout.events))) and len(areas) == len(layout.events)
+    assert not any({"src", "href"} & set(attributes) for _, attributes in reader.elements)
+    assert "http://" not in code and "https://" not in code and "url(" not in code
+    used = set(re.findall(r"var\((--\w+)\)", code))
+    assert used <= set(re.findall(r"(--\w+):", code))
+    assert all(problem in str(reader.data["events"]) for problem in layout.problems)
+
+
+def test_page_details():
+    """Operations are described with words."""
+    (program,) = trace(EXAMPLES / "teleport.py", 2)
+    events = PageReader(netqmpivis.to_html(program)).data["events"]
+    assert [e["title"] for e in events] == ["RY gate", "qsend 0→1", "Measurement"]
+    assert dict(events[0]["details"])["Angle"] == "π/3 (1.047 rad)"
+    assert dict(events[1]["details"])["From"] == "rank 0, q0" and events[1]["ranks"] == [0, 1]
+
+
+def test_page_with_strange_name():
+    """The name of a program is always a text, whatever it contains."""
+    name = '</script><script>alert(1)</script> @DATA@ & "x"'
+    (program,) = trace(lambda env: env.create_circuit(1, 1).h(0), 1, name=name)
+    reader = PageReader(netqmpivis.to_html(program))
+    assert reader.title == f"{name}, 1 rank"
+    assert sum(tag == "script" for tag, _ in reader.elements) == 2

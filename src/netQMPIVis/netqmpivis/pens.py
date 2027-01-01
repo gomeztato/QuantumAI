@@ -1,4 +1,4 @@
-"""Pens: the basic shapes of a drawing, for matplotlib and for TikZ.
+"""Pens: the basic shapes of a drawing, for matplotlib, TikZ and web pages.
 
 The drawing is described once, in terms of these shapes, so that all the formats are the
 same. Coordinates are in columns, with the vertical axis pointing up, and line widths and
@@ -6,6 +6,7 @@ font sizes in points. Shapes with a higher layer cover the others.
 """
 import re
 from abc import ABC, abstractmethod
+from html import escape
 
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle, FancyBboxPatch, Polygon, Rectangle
@@ -15,7 +16,13 @@ INCHES = .62
 
 
 class Pen(ABC):
-    """Draws basic shapes."""
+    """Draws basic shapes.
+
+    Attributes:
+        tag (int | None): Number of the operation being drawn, for the formats that can use it.
+    """
+
+    tag = None
 
     @abstractmethod
     def line(self, points, color, width, style="-", layer=3):
@@ -374,6 +381,192 @@ class TikzPen(Pen):
             rf"\begin{{tikzpicture}}[x={INCHES}in, y={INCHES}in, inner sep=1pt]", *colors,
             rf"  \useasboundingbox {self._point(left, bottom)} rectangle {self._point(right, top)};",
             *("  " + line for line in ordered), r"\end{tikzpicture}", ""])
+
+
+class SvgPen(Pen):
+    """Writes an SVG drawing to be part of a web page.
+
+    Colours are CSS variables, so that the page can change them. Each shape has the number of
+    its operation in the attribute ``data-e``.
+
+    Args:
+        box (tuple[float, float, float, float]): Left, right, bottom and top of the drawing.
+        colors (dict[str, str]): Name of the CSS variable of each colour, given as ``#rrggbb``.
+
+    Attributes:
+        width (float): Width, in columns.
+        height (float): Height, in columns.
+    """
+
+    _STYLES = {"-": "", "--": ".08 .05", ":": ".04 .06", ".": ".02 .06"}
+
+    def __init__(self, box, colors):
+        self._left, right, bottom, self._top = box
+        self.width, self.height = right - self._left, self._top - bottom
+        self._colors, self._items = colors, []
+
+    def _add(self, layer, element, content=None, **attributes):
+        """Keep an element.
+
+        Args:
+            layer (int): Layer.
+            element (str): Name of the element.
+            content (str | None): Text inside it.
+            **attributes: Its attributes. Underscores are changed to hyphens, and those that
+                are ``None`` are left out. Numbers are rounded.
+        """
+        if self.tag is not None:
+            attributes["data_e"] = str(self.tag)
+        written = "".join(f' {name.strip("_").replace("_", "-")}="{value if isinstance(value, str) else self._number(value)}"'
+                          for name, value in attributes.items() if value is not None)
+        self._items.append((layer, f"<{element}{written}" + ("/>" if content is None else f">{escape(content)}</{element}>")))
+
+    @staticmethod
+    def _number(value):
+        """Write a number with few decimals.
+
+        Args:
+            value (float): Number.
+
+        Returns:
+            str: The number.
+        """
+        return f"{round(value, 3) + 0:.6g}"
+
+    def _color(self, color):
+        """Get the CSS code of a colour.
+
+        Args:
+            color (str | None): Colour.
+
+        Returns:
+            str | None: A variable, or ``None`` if there is no colour.
+        """
+        return color and f"var(--{self._colors[color]})"
+
+    @staticmethod
+    def _points(width):
+        """Change points to columns.
+
+        Args:
+            width (float): Size in points.
+
+        Returns:
+            float: Size in columns.
+        """
+        return width / 72 / INCHES
+
+    def line(self, points, color, width, style="-", layer=3):
+        """Draw a line. See :meth:`Pen.line`.
+
+        Args:
+            points (list[tuple[float, float]]): Points.
+            color (str): Colour.
+            width (float): Width.
+            style (str): Style.
+            layer (int): Layer.
+        """
+        path = " ".join(f"{self._number(x)},{self._number(-y)}" for x, y in points)
+        self._add(layer, "polyline", points=path, fill="none", stroke=self._color(color), stroke_width=self._points(width),
+                  stroke_dasharray=self._STYLES[style] or None)
+
+    def circle(self, x, y, radius, fill, edge=None, width=0, layer=5):
+        """Draw a circle. See :meth:`Pen.circle`.
+
+        Args:
+            x (float): Horizontal coordinate.
+            y (float): Vertical coordinate.
+            radius (float): Radius.
+            fill (str): Colour of the inside.
+            edge (str | None): Colour of the border.
+            width (float): Width of the border.
+            layer (int): Layer.
+        """
+        self._add(layer, "circle", cx=x, cy=-y, r=radius, fill=self._color(fill), stroke=self._color(edge),
+                  stroke_width=self._points(width) if edge else None)
+
+    def rectangle(self, x, y, width, height, fill, edge=None, border=0, rounded=0, layer=5):
+        """Draw a rectangle. See :meth:`Pen.rectangle`.
+
+        Args:
+            x (float): Left side.
+            y (float): Bottom side.
+            width (float): Width.
+            height (float): Height.
+            fill (str): Colour of the inside.
+            edge (str | None): Colour of the border.
+            border (float): Width of the border.
+            rounded (float): Radius of the corners.
+            layer (int): Layer.
+        """
+        self._add(layer, "rect", x=x, y=-y - height, width=width, height=height, rx=rounded or None, fill=self._color(fill),
+                  stroke=self._color(edge), stroke_width=self._points(border) if edge else None)
+
+    def polygon(self, points, fill, layer=5):
+        """Draw a polygon. See :meth:`Pen.polygon`.
+
+        Args:
+            points (list[tuple[float, float]]): Corners.
+            fill (str): Colour.
+            layer (int): Layer.
+        """
+        path = " ".join(f"{self._number(x)},{self._number(-y)}" for x, y in points)
+        self._add(layer, "polygon", points=path, fill=self._color(fill))
+
+    def text(self, x, y, text, size, color, align="center", valign="center", bold=False, vertical=False,
+             background=False, layer=6):
+        """Write a text. See :meth:`Pen.text`. Those that begin out of the drawing are left out.
+
+        Args:
+            x (float): Horizontal coordinate.
+            y (float): Vertical coordinate.
+            text (str): Text.
+            size (float): Size of the font.
+            color (str): Colour.
+            align (str): Horizontal alignment.
+            valign (str): Vertical alignment.
+            bold (bool): Whether it is in bold.
+            vertical (bool): Whether it is turned 90 degrees.
+            background (bool): Whether it has a background, which is drawn as an outline.
+            layer (int): Layer.
+        """
+        if x < self._left:
+            return
+        if vertical:        # its left side is the top of the letters
+            align, valign = valign, {"left": "top", "right": "bottom", "center": "center"}[align]
+        anchor = {"left": "start", "top": "start", "center": "middle", "right": "end", "bottom": "end"}[align]
+        down = {"top": ".8em", "center": ".35em", "bottom": None}[valign]
+        self._add(layer, "text", text, x=x, y=-y, dy=down, font_size=self._points(size), text_anchor=anchor,
+                  font_weight="bold" if bold else None, fill=self._color(color),
+                  transform=f"rotate(-90 {self._number(x)} {self._number(-y)})" if vertical else None,
+                  stroke=self._color("white") if background else None, stroke_width=.06 if background else None,
+                  paint_order="stroke" if background else None, stroke_linejoin="round" if background else None)
+
+    def area(self, x, bottom, top, layer=9, **attributes):
+        """Add an invisible rectangle, one column wide, that the page can use.
+
+        Args:
+            x (float): Left side.
+            bottom (float): Bottom side.
+            top (float): Top side.
+            layer (int): Layer.
+            **attributes: Attributes of the element.
+        """
+        self._add(layer, "rect", x=x, y=-top, width=1, height=top - bottom, **attributes)
+
+    def code(self, attributes=""):
+        """Get the result.
+
+        Args:
+            attributes (str): More attributes for the ``svg`` element.
+
+        Returns:
+            str: An ``svg`` element.
+        """
+        box = " ".join(map(self._number, (self._left, -self._top, self.width, self.height)))
+        size = [round(v * INCHES * 96, 2) for v in (self.width, self.height)]
+        shapes = "".join(code for _, code in sorted(self._items, key=lambda item: item[0]))
+        return f'<svg {attributes} viewBox="{box}" width="{size[0]}" height="{size[1]}">{shapes}</svg>'
 
 
 def latex_document(pictures):

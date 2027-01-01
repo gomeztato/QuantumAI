@@ -48,6 +48,7 @@ several circuits per rank, there is one numbered file for each.
 | `.pdf`, `.svg` | Vector graphics, which can be enlarged without losing quality |
 | `.tikz` | TikZ code of the picture, to include it in a LaTeX document |
 | `.tex` | Complete LaTeX document with the picture, ready to compile |
+| `.html` | [Interactive page](#interactive-page), to explore the circuit in a browser |
 
 For example, `netqmpivis -n 3 -f pdf,jpeg,tikz examples/ghz.py` creates `ghz.pdf`, `ghz.jpeg`
 and `ghz.tikz`.
@@ -80,7 +81,31 @@ figures[0]
 (program,) = netqmpivis.trace("examples/ghz.py", size=3)
 netqmpivis.save(program, "ghz.pdf")
 code = netqmpivis.to_tikz(program)
+page = netqmpivis.to_html(program)
 ```
+
+## Interactive page
+
+```bash
+netqmpivis -n 2 -o teleport.html examples/teleport.py
+```
+
+![Interactive page with a communication chosen](images/web.png)
+
+*Page of the teleportation written by hand shown [below](#classical-bits), with a transfer of bits
+chosen.*
+
+The page is a single file that works without a server or a connection, so it can be sent by
+email or added to any website. It lets you:
+
+- **See the details** of an operation by pointing at it: ranks, qubits, angles and direction.
+- **Go step by step**, column by column, with the buttons or the arrow keys.
+- **Highlight a rank**, to see only what it does.
+- **Enlarge and move** the circuit. The names of the ranks and qubits are always visible.
+- **Find operations in a list**, with all of them or only the communications between ranks.
+
+The circuit is always in a single row, so `--columns` and `--rows` are not used. The page
+follows the light or dark theme of the system.
 
 ## Reading the drawings
 

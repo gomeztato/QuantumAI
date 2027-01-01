@@ -20,6 +20,9 @@ netqmpivis = "netqmpivis.cli:main"
 [tool.setuptools.packages.find]
 include = ["netqmpivis*"]
 
+[tool.setuptools.package-data]
+netqmpivis = ["*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
