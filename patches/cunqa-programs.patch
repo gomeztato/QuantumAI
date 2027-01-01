@@ -1,0 +1,713 @@
+diff --git a/cunqa/qjob.py b/cunqa/qjob.py
+index 3f84ba9f..630d49bb 100644
+--- a/cunqa/qjob.py
++++ b/cunqa/qjob.py
+@@ -211,4 +211,6 @@ class QJob:
+             "qpu_id": self._circuit_id[1]
+         }
++        if "program" in circuit_ir:
++            run_config["program"] = circuit_ir["program"]
+ 
+         if (run_parameters == None) or (len(run_parameters) == 0):
+diff --git a/cunqa/qpu.py b/cunqa/qpu.py
+index 6c58dbe9..27c69b01 100644
+--- a/cunqa/qpu.py
++++ b/cunqa/qpu.py
+@@ -20,4 +20,5 @@ import json
+ import subprocess
+ import re
++import uuid
+ from typing import Union, Any, Optional, TypedDict
+ from sympy import Symbol
+@@ -149,4 +150,32 @@ class QPU:
+ 
+ 
++def set_programs_(circuits_ir: list[dict]) -> None:
++    """
++    Adds to each circuit that communicates with others the program that it belongs to: an id, which
++    is different in every call, and the vQPUs of all its circuits. The vQPUs with quantum
++    communications use it to start a program as soon as they have all its circuits, and not to mix
++    it with those of other clients. Circuits without communications do not need it.
++
++    Args:
++        circuits_ir (list[dict]): circuits of a call to :py:func:`run`, whose instructions already
++                                  have the ids of the vQPUs.
++    """
++    programs = {}
++    for circuit in circuits_ir:
++        qpus = {circuit["id"][1]}
++        for instr in circuit["instructions"]:
++            qpus.update(instr.get("qpus", []))
++        for other in list({id(programs[q]): programs[q] for q in qpus if q in programs}.values()):
++            qpus |= other
++        for qpu in qpus:
++            programs[qpu] = qpus
++
++    ids = {}
++    for circuit in circuits_ir:
++        qpus = programs[circuit["id"][1]]
++        if len(qpus) > 1:
++            program_id = ids.setdefault(id(qpus), uuid.uuid4().hex)
++            circuit["program"] = {"id": program_id, "qpus": sorted(qpus)}
++
+ def run(
+         circuits: Union[list[Union[dict, QuantumCircuit, CunqaCircuit]], Union[dict, QuantumCircuit, CunqaCircuit]], 
+@@ -255,4 +284,6 @@ def run(
+         circuit["id"] = (circuit["id"], correspondence[circuit["id"]])
+ 
++    set_programs_(circuits_ir)
++
+     run_parameters = {k: v for k, v in run_args.items()}
+     qjobs = [qpu.execute(circuit, param_values, **run_parameters) for circuit, qpu in zip(circuits_ir, qpus)]
+diff --git a/src/comm/classical_channel.hpp b/src/comm/classical_channel.hpp
+index 7f29442d..d3054309 100644
+--- a/src/comm/classical_channel.hpp
++++ b/src/comm/classical_channel.hpp
+@@ -4,4 +4,5 @@
+ #include <vector>
+ #include <memory>
++#include <utility>
+ 
+ #include "utils/json.hpp"
+@@ -21,4 +22,7 @@ public:
+     void send_info(const std::string& data, const std::string& target);
+     std::string recv_info(const std::string& origin);
++    // Waits for messages from any origin, or until one of the file descriptors can be read.
++    // Returns the origin and the data of the messages received, if any
++    std::vector<std::pair<std::string, std::string>> recv_any_info(const std::vector<int>& descriptors = {});
+ 
+     void send_measure(const bool& measurement, const std::string& target);
+diff --git a/src/comm/classical_channel_impl/zmq/zmq_classical_channel.cpp b/src/comm/classical_channel_impl/zmq/zmq_classical_channel.cpp
+index 1bc5b24b..fa01c710 100644
+--- a/src/comm/classical_channel_impl/zmq/zmq_classical_channel.cpp
++++ b/src/comm/classical_channel_impl/zmq/zmq_classical_channel.cpp
+@@ -93,4 +93,29 @@ struct ClassicalChannel::Impl
+         }
+     }
++
++    std::vector<std::pair<std::string, std::string>> recv_any(const std::vector<int>& descriptors)
++    {
++        std::vector<std::pair<std::string, std::string>> received;
++        for (auto& [id, messages] : message_queue) {
++            for (; !messages.empty(); messages.pop())
++                received.emplace_back(id, messages.front());
++        }
++        if (!received.empty())
++            return received;
++
++        std::vector<zmq_pollitem_t> items{{static_cast<void*>(zmq_comm_server), 0, ZMQ_POLLIN, 0}};
++        for (const auto& descriptor : descriptors)
++            items.push_back({nullptr, descriptor, ZMQ_POLLIN, 0});
++        if (zmq_poll(items.data(), static_cast<int>(items.size()), -1) < 0 && zmq_errno() != EINTR)
++            throw std::runtime_error(std::string("Error waiting for messages: ") + zmq_strerror(zmq_errno()));
++
++        zmq::message_t id;
++        while (zmq_comm_server.recv(id, zmq::recv_flags::dontwait)) {
++            zmq::message_t message;
++            [[maybe_unused]] auto ret = zmq_comm_server.recv(message, zmq::recv_flags::none);
++            received.emplace_back(id.to_string(), message.to_string());
++        }
++        return received;
++    }
+ };
+ 
+@@ -135,4 +160,5 @@ void ClassicalChannel::connect(const std::string& qpu_id)
+ void ClassicalChannel::send_info(const std::string& data, const std::string& target) { pimpl_->send(data, target); }
+ std::string ClassicalChannel::recv_info(const std::string& origin) { return pimpl_->recv(origin); }
++std::vector<std::pair<std::string, std::string>> ClassicalChannel::recv_any_info(const std::vector<int>& descriptors) { return pimpl_->recv_any(descriptors); }
+ 
+ //-----------------------------------------
+diff --git a/src/sim/backends/quantum_comm/CMakeLists.txt b/src/sim/backends/quantum_comm/CMakeLists.txt
+index ac8a77ad..b2098763 100644
+--- a/src/sim/backends/quantum_comm/CMakeLists.txt
++++ b/src/sim/backends/quantum_comm/CMakeLists.txt
+@@ -24,4 +24,5 @@ target_link_libraries(qc_executor
+     logger_executor
+     run_config
++    OpenMP::OpenMP_CXX
+ )
+ 
+diff --git a/src/sim/backends/quantum_comm/program_scheduler.hpp b/src/sim/backends/quantum_comm/program_scheduler.hpp
+new file mode 100644
+index 00000000..fcf7be60
+--- /dev/null
++++ b/src/sim/backends/quantum_comm/program_scheduler.hpp
+@@ -0,0 +1,108 @@
++#pragma once
++
++#include <algorithm>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++namespace cunqa {
++namespace sim {
++
++/*
++ * Decides which quantum tasks can start. A program is a group of QPUs whose tasks communicate with
++ * each other, or a single QPU if its task has no quantum or classical communications. It can start
++ * when all its QPUs have sent their tasks, whatever the rest of the QPUs do.
++ *
++ * Each QPU sends a task only after receiving the result of the previous one, so there is at most
++ * one waiting task per QPU.
++ */
++class ProgramScheduler {
++public:
++    struct Task {
++        std::string program;            // Shared by the tasks of a program. Empty if not given
++        std::set<std::string> partners; // QPUs that the task communicates with
++    };
++
++    void submit(const std::string& qpu, Task task)
++    {
++        task.partners.erase(qpu);
++        waiting_[qpu] = std::move(task);
++    }
++
++    // The QPUs of the program of this one, if it can start. They stop waiting
++    std::vector<std::string> take_if_ready(const std::string& qpu)
++    {
++        const auto group = group_of_(qpu);
++        if (group.incomplete || !group.blockers.empty())
++            return {};
++        return take(qpu);
++    }
++
++    // The QPUs of the program of this one that have already sent their tasks. They stop waiting
++    std::vector<std::string> take(const std::string& qpu)
++    {
++        const auto members = group_of_(qpu).members;
++        for (const auto& member : members)
++            waiting_.erase(member);
++        return {members.begin(), members.end()};
++    }
++
++    // Whether the program of this QPU waits for others that, in turn, wait for it. It can happen
++    // if several clients send programs to the same QPUs at once and they arrive in different order
++    bool in_deadlock(const std::string& qpu) const
++    {
++        const auto own = group_of_(qpu);
++        std::set<std::string> seen;
++        std::vector<std::string> to_visit(own.blockers.begin(), own.blockers.end());
++        while (!to_visit.empty()) {
++            const auto current = to_visit.back();
++            to_visit.pop_back();
++            if (own.members.contains(current))
++                return true;
++            if (!seen.insert(current).second)
++                continue;
++            const auto group = group_of_(current);
++            to_visit.insert(to_visit.end(), group.blockers.begin(), group.blockers.end());
++        }
++        return false;
++    }
++
++private:
++    struct Group {
++        std::set<std::string> members;  // With their tasks of this program waiting
++        std::set<std::string> blockers; // Waiting with a task of another program
++        bool incomplete = false;        // Some QPU has no waiting task
++    };
++
++    std::map<std::string, Task> waiting_;
++
++    Group group_of_(const std::string& qpu) const
++    {
++        Group group;
++        group.members.insert(qpu);
++        std::vector<std::string> to_visit{qpu};
++        while (!to_visit.empty()) {
++            const auto current = to_visit.back();
++            to_visit.pop_back();
++            const auto& task = waiting_.at(current);
++            for (const auto& partner : task.partners) {
++                if (group.members.contains(partner))
++                    continue;
++                const auto it = waiting_.find(partner);
++                if (it == waiting_.end())
++                    group.incomplete = true;
++                else if (it->second.program != task.program || !it->second.partners.contains(current))
++                    group.blockers.insert(partner);
++                else {
++                    group.members.insert(partner);
++                    to_visit.push_back(partner);
++                }
++            }
++        }
++        return group;
++    }
++};
++
++} // End of sim namespace
++} // End of cunqa namespace
+diff --git a/src/sim/backends/quantum_comm/qc_executor.cpp b/src/sim/backends/quantum_comm/qc_executor.cpp
+index 5dde3353..155e7f2f 100644
+--- a/src/sim/backends/quantum_comm/qc_executor.cpp
++++ b/src/sim/backends/quantum_comm/qc_executor.cpp
+@@ -9,4 +9,15 @@
+ #include <thread> 
+ #include <chrono>
++#include <cerrno>
++#include <csignal>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include <fcntl.h>
++#include <omp.h>
++#include <sys/prctl.h>
++#include <sys/wait.h>
++#include <unistd.h>
+ 
+ #include "qc_executor.hpp"
+@@ -320,4 +331,36 @@ void update_measures_(
+ }
+ 
++// Its program and the QPUs that it communicates with. If the client has not declared the program,
++// the QPUs are those of its instructions
++cunqa::sim::ProgramScheduler::Task get_scheduler_task_(const cunqa::JSON& message)
++{
++    cunqa::sim::ProgramScheduler::Task task;
++    const auto& config = message.at("config");
++    if (config.contains("program")) {
++        task.program = config.at("program").at("id").get<std::string>();
++        task.partners = config.at("program").at("qpus").get<std::set<std::string>>();
++    } else {
++        for (const auto& instruction : message.at("instructions")) {
++            if (instruction.contains("qpus")) {
++                for (const auto& qpu : instruction.at("qpus"))
++                    task.partners.insert(qpu.get<std::string>());
++            }
++        }
++    }
++    return task;
++}
++
++void write_all_(int descriptor, const std::string& data)
++{
++    std::size_t written = 0;
++    while (written < data.size()) {
++        const auto n = write(descriptor, data.data() + written, data.size() - written);
++        if (n < 0 && errno != EINTR)
++            return; // The executor will notice that the output is not complete
++        if (n > 0)
++            written += n;
++    }
++}
++
+ template <typename Predicate>
+ void poll_until_(Predicate&& ready,
+@@ -375,89 +418,235 @@ QCExecutor::QCExecutor(
+     }, "QPUs backend definition");
+     
+-    std::size_t accumulated_qubits{0};
+     for (const auto& qpu_id : qpus_ids_) {
+-        zero_qubits_.push_back(accumulated_qubits);
+-
+-        const std::size_t n_computation_qubits = backends.at(qpu_id).at("backend").at("num_qubits")[0];
+-        const std::size_t n_communication_qubits = backends.at(qpu_id).at("backend").at("num_qubits")[1];
+-
+-        const std::size_t comm_start = accumulated_qubits + n_computation_qubits;
+-        accumulated_qubits = comm_start + n_communication_qubits;
+-
+-        std::vector<std::size_t> comm_qubits(n_communication_qubits);
+-        std::iota(comm_qubits.begin(), comm_qubits.end(), comm_start);
+-        communication_qubits_.push_back(std::move(comm_qubits));
++        const auto& num_qubits = backends.at(qpu_id).at("backend").at("num_qubits");
++        num_qubits_[qpu_id] = {num_qubits[0], num_qubits[1]};
+     }
+-    simulator->num_qubits = accumulated_qubits;
+ };
+ 
++// Every program starts as soon as all its QPUs have sent their tasks, and several can run at once
+ void QCExecutor::run()
+ {
+-    while (true) { 
+-        std::vector<std::size_t> zero_clbits_;
+-        std::vector<QuantumTask> quantum_tasks;
+-        {
+-            std::size_t accumulated_clbits{0};
+-            for(const auto& qpu_id : qpus_ids_) {
+-                auto message = JSON::parse(classical_channel_.recv_info(qpu_id));
+-                if(!message.empty()) {
+-                    RunConfig run_config(message.at("config"));
+-                    auto dynamic_circuit = std::make_unique<cunqa::DynamicCircuit>(message.at("instructions"));
+-                    const auto num_clbits = run_config.num_clbits;
+-                    QuantumTask quantum_task(
+-                        message.at("id").get<std::string>(), 
+-                        run_config, 
+-                        std::move(dynamic_circuit)
+-                    );
+-                    quantum_tasks.push_back(std::move(quantum_task));
+-                    zero_clbits_.push_back(accumulated_clbits);
+-                    accumulated_clbits += num_clbits;
+-                }
++    while (true) {
++        std::vector<int> outputs;
++        for (const auto& [output, program] : running_)
++            outputs.push_back(output);
++
++        const auto messages = classical_channel_.recv_any_info(outputs);
++        collect_();
++        for (const auto& [qpu_id, data] : messages)
++            receive_(qpu_id, data);
++    }
++}
++
++void QCExecutor::receive_(const std::string& qpu_id, const std::string& data)
++{
++    JSON task_id;
++    try {
++        auto message = JSON::parse(data);
++        if (message.empty())
++            throw std::runtime_error("Empty quantum task.");
++        task_id = message.at("id");
++        if (!message.contains("instructions"))
++            throw std::runtime_error("The parameters of a circuit cannot be updated with quantum communications.");
++
++        auto task = get_scheduler_task_(message);
++        for (const auto& partner : task.partners) {
++            if (!num_qubits_.contains(partner)) {
++                failed_programs_.insert(task.program);
++                throw std::runtime_error("QPU " + partner + " cannot communicate with " + qpu_id + ".");
+             }
+         }
+-        
+-        if (quantum_tasks.empty()) {
+-            LOGGER_INFO("Nothing to run: empty circuits sent to executor.");
+-            continue;   // nothing to run this round
++        if (!task.program.empty() && failed_programs_.contains(task.program))
++            throw std::runtime_error("The program was cancelled by an error in another QPU.");
++
++        const auto program = task.program;
++        scheduler_.submit(qpu_id, std::move(task));
++        tasks_[qpu_id] = std::move(message);
++
++        if (const auto qpus = scheduler_.take_if_ready(qpu_id); !qpus.empty())
++            start_(qpus);
++        else if (scheduler_.in_deadlock(qpu_id)) {
++            // Cancelling this program lets the others go on
++            failed_programs_.insert(program);
++            for (const auto& member : scheduler_.take(qpu_id)) {
++                send_error_(member, tasks_.at(member).at("id"),
++                    "Deadlock: several programs were sent to the same QPUs in different order.");
++                tasks_.erase(member);
++            }
+         }
++    } catch (const std::exception& e) {
++        send_error_(qpu_id, task_id, e.what());
++    }
++}
+ 
+-        {
+-            std::vector<RunConfig> run_configs;
+-            for (const auto& quantum_task: quantum_tasks)
+-                run_configs.push_back(quantum_task.config);
+-            simulator_->config = RunConfig::combine_configs(run_configs);
++// The program runs in its own process. In this way the programs do not share any state, even in
++// the simulators with global variables, and an error in one of them does not affect the rest
++void QCExecutor::start_(const std::vector<std::string>& qpus)
++{
++    Running program;
++    for (const auto& qpu_id : qpus)
++        program.tasks_ids[qpu_id] = tasks_.at(qpu_id).at("id");
++
++    int ends[2];
++    std::string error;
++    if (pipe2(ends, O_CLOEXEC) != 0)
++        error = std::strerror(errno);
++    else {
++        // Otherwise, both processes would write what is in the buffers
++        logger->flush();
++        std::fflush(nullptr);
++        program.pid = fork();
++        if (program.pid == 0) {
++            prctl(PR_SET_PDEATHSIG, SIGKILL);
++            close(ends[0]);
++            // Each program uses the cores of its QPUs, so that those running at once do not compete
++            const auto threads = std::max<std::size_t>(1, omp_get_max_threads() * qpus.size() / qpus_ids_.size());
++            omp_set_num_threads(static_cast<int>(threads));
++            for (const auto* variable : {"OMP_NUM_THREADS", "QULACS_NUM_THREADS"}) { // Some simulators read them
++                if (std::getenv(variable) != nullptr)
++                    setenv(variable, std::to_string(threads).c_str(), 1);
++            }
++            JSON results;
++            try {
++                results = run_program_(qpus);
++            } catch (const std::exception& e) {
++                LOGGER_ERROR("Error running a program: {}", e.what());
++                results = {{"ERROR", std::string(e.what())}};
++            }
++            write_all_(ends[1], results.dump());
++            logger->flush();
++            std::fflush(nullptr);
++            _exit(EXIT_SUCCESS); // Without destroying what belongs to the executor
+         }
++        if (program.pid < 0) {
++            error = std::strerror(errno);
++            close(ends[0]);
++        } else {
++            fcntl(ends[0], F_SETFL, O_NONBLOCK);
++            running_.emplace(ends[0], program);
++        }
++        close(ends[1]);
++    }
++
++    for (const auto& qpu_id : qpus) {
++        tasks_.erase(qpu_id);
++        if (!error.empty())
++            send_error_(qpu_id, program.tasks_ids.at(qpu_id), "The program could not start: " + error);
++    }
++}
++
++// Read what the programs have written and send the results of those that have finished
++void QCExecutor::collect_()
++{
++    for (auto it = running_.begin(); it != running_.end();) {
++        auto& [output, program] = *it;
++        char buffer[65536];
++        ssize_t n;
++        while ((n = read(output, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
++            if (n > 0)
++                program.output.append(buffer, n);
++        }
++        if (n < 0 && errno == EAGAIN) { // Still running
++            ++it;
++            continue;
++        }
++
++        close(output);
++        int status = 0;
++        while (waitpid(program.pid, &status, 0) < 0 && errno == EINTR);
+ 
+-        MeasCounter meas_counter;
+-        MeasMemory meas_memory;
+-        InstructionStream stream(quantum_tasks, zero_clbits_, zero_qubits_);
+-
+-        auto start = std::chrono::high_resolution_clock::now();
+-        for (std::size_t i=0; i<simulator_->config.shots; i++) {
+-            simulator_->initialize();
+-            forget_clbits_(simulator_, quantum_tasks, zero_clbits_);
+-
+-            execute_shot_(simulator_, stream, communication_qubits_);
+-            stream.reset();
+-
+-            update_measures_(simulator_, quantum_tasks, zero_clbits_, meas_counter, meas_memory);
+-            simulator_->clear();
+-        } // End of all shots
+-        auto end = std::chrono::high_resolution_clock::now();
+-        std::chrono::duration<float> duration = end - start;
+-        float time_taken = duration.count();
+-        forget_clbits_(simulator_, quantum_tasks, zero_clbits_); // and after the last shot
+-
+-        for(const auto& quantum_task: quantum_tasks) {
+-            JSON qpu_result = {
+-                {"id", quantum_task.id},
+-                {"counts", meas_counter[quantum_task.config.qpu_id]},
+-                {"time_taken", time_taken}
+-            };
+-            if (quantum_task.config.memory)
+-                qpu_result["memory"] = meas_memory[quantum_task.config.qpu_id];
+-            classical_channel_.send_info(qpu_result.dump(), quantum_task.config.qpu_id);
++        auto results = JSON::parse(program.output, nullptr, false);
++        if (results.is_discarded()) {
++            results = {{"ERROR", "The simulation ended unexpectedly" + (WIFSIGNALED(status)
++                ? " by signal " + std::to_string(WTERMSIG(status)) + " (" + strsignal(WTERMSIG(status)) + ")."
++                : std::string("."))}};
+         }
++        for (const auto& [qpu_id, task_id] : program.tasks_ids) {
++            if (results.contains("ERROR"))
++                send_error_(qpu_id, task_id, results.at("ERROR").get<std::string>());
++            else
++                classical_channel_.send_info(results.at(qpu_id).dump(), qpu_id);
++        }
++        it = running_.erase(it);
++    }
++}
++
++void QCExecutor::send_error_(const std::string& qpu_id, const JSON& task_id, const std::string& error)
++{
++    LOGGER_ERROR("Error in the quantum task of QPU {}: {}", qpu_id, error);
++    JSON result = {{"ERROR", error}};
++    if (!task_id.is_null())
++        result["id"] = task_id;
++    classical_channel_.send_info(result.dump(), qpu_id);
++}
++
++// Simulates only the qubits of the QPUs of the program
++JSON QCExecutor::run_program_(const std::vector<std::string>& qpus)
++{
++    std::vector<std::size_t> zero_clbits_;
++    std::vector<std::size_t> zero_qubits_;
++    std::vector<std::vector<std::size_t>> communication_qubits_;
++    std::vector<QuantumTask> quantum_tasks;
++    std::size_t accumulated_clbits{0};
++    std::size_t accumulated_qubits{0};
++    for (const auto& qpu_id : qpus) {
++        const auto& message = tasks_.at(qpu_id);
++        RunConfig run_config(message.at("config"));
++        zero_clbits_.push_back(accumulated_clbits);
++        accumulated_clbits += run_config.num_clbits;
++        quantum_tasks.emplace_back(
++            message.at("id").get<std::string>(),
++            run_config,
++            std::make_unique<cunqa::DynamicCircuit>(message.at("instructions"))
++        );
++
++        const auto& [n_computation_qubits, n_communication_qubits] = num_qubits_.at(qpu_id);
++        zero_qubits_.push_back(accumulated_qubits);
++        std::vector<std::size_t> comm_qubits(n_communication_qubits);
++        std::iota(comm_qubits.begin(), comm_qubits.end(), accumulated_qubits + n_computation_qubits);
++        communication_qubits_.push_back(std::move(comm_qubits));
++        accumulated_qubits += n_computation_qubits + n_communication_qubits;
++    }
++    simulator_->num_qubits = accumulated_qubits;
++
++    {
++        std::vector<RunConfig> run_configs;
++        for (const auto& quantum_task: quantum_tasks)
++            run_configs.push_back(quantum_task.config);
++        simulator_->config = RunConfig::combine_configs(run_configs);
++    }
++
++    MeasCounter meas_counter;
++    MeasMemory meas_memory;
++    InstructionStream stream(quantum_tasks, zero_clbits_, zero_qubits_);
++
++    auto start = std::chrono::high_resolution_clock::now();
++    for (std::size_t i=0; i<simulator_->config.shots; i++) {
++        simulator_->initialize();
++        forget_clbits_(simulator_, quantum_tasks, zero_clbits_);
++
++        execute_shot_(simulator_, stream, communication_qubits_);
++        stream.reset();
++
++        update_measures_(simulator_, quantum_tasks, zero_clbits_, meas_counter, meas_memory);
++        simulator_->clear();
++    } // End of all shots
++    auto end = std::chrono::high_resolution_clock::now();
++    std::chrono::duration<float> duration = end - start;
++    float time_taken = duration.count();
++    forget_clbits_(simulator_, quantum_tasks, zero_clbits_); // and after the last shot
++
++    JSON results;
++    for(const auto& quantum_task: quantum_tasks) {
++        JSON qpu_result = {
++            {"id", quantum_task.id},
++            {"counts", meas_counter[quantum_task.config.qpu_id]},
++            {"time_taken", time_taken}
++        };
++        if (quantum_task.config.memory)
++            qpu_result["memory"] = meas_memory[quantum_task.config.qpu_id];
++        results[quantum_task.config.qpu_id] = std::move(qpu_result);
+     }
++    return results;
+ }
+ 
+diff --git a/src/sim/backends/quantum_comm/qc_executor.hpp b/src/sim/backends/quantum_comm/qc_executor.hpp
+index bdaa87b9..bf4ec1c2 100644
+--- a/src/sim/backends/quantum_comm/qc_executor.hpp
++++ b/src/sim/backends/quantum_comm/qc_executor.hpp
+@@ -1,8 +1,16 @@
+ #pragma once
+ 
++#include <map>
++#include <set>
+ #include <string>
++#include <vector>
++
++#include <sys/types.h>
+ 
+ #include "sim/simulator.hpp"
+ #include "comm/classical_channel.hpp"
++#include "utils/json.hpp"
++
++#include "program_scheduler.hpp"
+ 
+ namespace cunqa {
+@@ -21,6 +29,23 @@ private:
+     comm::ClassicalChannel classical_channel_;
+     std::vector<std::string> qpus_ids_;
+-    std::vector<std::vector<std::size_t>> communication_qubits_; 
+-    std::vector<std::size_t> zero_qubits_;
++    std::map<std::string, std::pair<std::size_t, std::size_t>> num_qubits_; // Computation and communication
++
++    // A program in execution, in its own process
++    struct Running {
++        pid_t pid;
++        std::map<std::string, JSON> tasks_ids; // By QPU
++        std::string output;
++    };
++
++    ProgramScheduler scheduler_;
++    std::map<std::string, JSON> tasks_;     // Waiting to start, by QPU
++    std::map<int, Running> running_;        // By the file descriptor of its output
++    std::set<std::string> failed_programs_; // Those with some tasks that may still arrive
++
++    void receive_(const std::string& qpu_id, const std::string& data);
++    void start_(const std::vector<std::string>& qpus);
++    void collect_();
++    void send_error_(const std::string& qpu_id, const JSON& task_id, const std::string& error);
++    JSON run_program_(const std::vector<std::string>& qpus);
+ };
+ 
+diff --git a/src/sim/run_config.hpp b/src/sim/run_config.hpp
+index abed706a..37326dcb 100644
+--- a/src/sim/run_config.hpp
++++ b/src/sim/run_config.hpp
+@@ -55,4 +55,5 @@ struct RunConfig {
+         simulator_specifics.erase("seed");
+         simulator_specifics.erase("sending_to");
++        simulator_specifics.erase("program");
+         simulator_specifics.erase("device");
+     }
+diff --git a/src/sim/simulators/Qsim/qsim_simulator_adapter.cpp b/src/sim/simulators/Qsim/qsim_simulator_adapter.cpp
+index a9e4f7a6..9f32659b 100644
+--- a/src/sim/simulators/Qsim/qsim_simulator_adapter.cpp
++++ b/src/sim/simulators/Qsim/qsim_simulator_adapter.cpp
+@@ -313,5 +313,5 @@ unsigned getNumThreads() {
+ }
+ unsigned processSeed(int seed){
+-    unsigned u_seed = (seed == -1) ? 0 : seed;
++    unsigned u_seed = (seed == -1) ? std::random_device{}() : seed;
+     return u_seed;
+ }
+diff --git a/tests/test_qpu.py b/tests/test_qpu.py
+index 1aef217b..94bdc066 100644
+--- a/tests/test_qpu.py
++++ b/tests/test_qpu.py
+@@ -912,2 +912,33 @@ def test_read_qpus_without_registry_returns_empty(monkeypatch, tmp_path):
+ 
+     assert read_qpus() == {}
++
++# ------------------------
++# Programs of run tests
++# ------------------------
++
++def circuit_ir_(qpu_id, *partners):
++    instructions = [{"name": "x", "qubits": [0]}]
++    instructions += [{"name": "send", "clbits": [0], "qpus": [p]} for p in partners]
++    return {"id": (f"c_{qpu_id}", qpu_id), "instructions": instructions}
++
++def test_programs_are_the_circuits_that_communicate():
++    circuits = [circuit_ir_("a", "b"), circuit_ir_("b"), circuit_ir_("c"), circuit_ir_("d", "e"), circuit_ir_("e", "d")]
++    qpu_mod.set_programs_(circuits)
++    assert circuits[0]["program"]["qpus"] == ["a", "b"]
++    assert circuits[0]["program"] == circuits[1]["program"]
++    assert circuits[3]["program"]["qpus"] == ["d", "e"]
++    assert circuits[3]["program"] == circuits[4]["program"]
++    assert circuits[0]["program"]["id"] != circuits[3]["program"]["id"]
++    assert "program" not in circuits[2]
++
++def test_programs_join_circuits_through_others():
++    circuits = [circuit_ir_("a", "b"), circuit_ir_("c", "d"), circuit_ir_("b"), circuit_ir_("d", "a")]
++    qpu_mod.set_programs_(circuits)
++    assert all(c["program"]["qpus"] == ["a", "b", "c", "d"] for c in circuits)
++    assert len({c["program"]["id"] for c in circuits}) == 1
++
++def test_programs_of_two_calls_are_different():
++    first, second = ([circuit_ir_("a", "b"), circuit_ir_("b", "a")] for _ in range(2))
++    qpu_mod.set_programs_(first)
++    qpu_mod.set_programs_(second)
++    assert first[0]["program"]["id"] != second[0]["program"]["id"]

@@ -5,7 +5,7 @@
 | **For** | The authors of [CUNQA](https://github.com/CESGA-Quantum/cunqa) and [netQMPI](https://github.com/NetQIR/netqmpi) |
 | **From** | Andrés Gómez, CESGA |
 | **Date** | 1 January 2027 |
-| **Status** | Draft for discussion, version 5. It adds a patch for the bug in CUNQA |
+| **Status** | Draft for discussion, version 6. It adds proposal 9, and a bug in the Qsim simulator of CUNQA |
 | **Versions** | CUNQA 3.2.0, netQMPI 0.4.0, on QMIO |
 
 ## Summary
@@ -30,10 +30,12 @@ ask from you:
 | # | Project | Proposal | Status | Decision needed |
 |---|---|---|---|---|
 | – | CUNQA | **Bug:** bits of a circuit appear in the next one | Patch, tested | An option, or always? |
+| – | CUNQA | **Bug:** wrong outcomes with Qsim | Reproduced, cause unknown | Fix it |
 | 1 | CUNQA | `run(..., memory=True)` and `Result.memory` | Patch, tested | Accept the interface? |
 | 2 | CUNQA | Submit one circuit of a distributed program | Prototype outside CUNQA | Where should it live? |
 | 3 | CUNQA | Per-circuit halves of the telegate helpers | Prototype outside CUNQA | Where should they live? |
 | 4 | CUNQA | One vQPU per node with quantum communication | Workaround outside CUNQA | Should `qraise` support it? |
+| 9 | CUNQA | Independent programs in the QPUs of a family | Patch, tested | Accept the behaviour? |
 | 5 | netQMPI | `comm.memory` in the current backend | Patch, tested | Accept the interface? |
 | 6 | netQMPI | Backend with one MPI process per rank | Prototype, tested | Is it in scope? |
 | 7 | netQMPI | Classical collectives in the SDK | Idea | Is it in scope? |
@@ -109,6 +111,25 @@ they are the lowest-numbered ones.
 The attached `stale_bits.py` reproduces it with CUNQA alone:
 `python stale_bits.py <family> Munich`.
 
+## Bug in CUNQA: wrong outcomes with Qsim
+
+With quantum communications, teleporting a qubit that is 1 should always give 1. In 3.2.0 without
+patches, and with 50 shots, Qsim gives 0 in 13 to 21 of them, in every one of 30 runs. Munich
+gives none.
+
+```python
+a, b = CunqaCircuit((4, 1), 3, id="a"), CunqaCircuit((4, 1), 3, id="b")     # QPUs of 4 + 1 qubits
+a.x(0)
+qsend(a, 0, 4, [0, 1], b)
+qrecv(b, 0, 4, [0, 1], a)
+b.measure(0, 2)
+```
+
+We have not found the cause. The number of errors changes if the memory that the program reserves
+is filled with other values (`MALLOC_PERTURB_=165`), which suggests that something is used without
+being initialised. Besides, Qsim always uses the seed 0 if none is given, so it repeats the same
+outcomes each time that the QPUs are raised; the patch of proposal 9 corrects only this.
+
 ## CUNQA
 
 ### 1. Shot-by-shot outcomes of each QPU
@@ -183,6 +204,48 @@ From reading the code, `qraise` does not allow this with `--quantum_comm`:
 `setup_qpus` and `setup_executor` themselves work across nodes. We launch them with our own
 allocation: one task per node, with
 enough cores on each for one vQPU and the executor.
+
+### 9. Independent programs in the QPUs of a family
+
+**Problem.** With quantum communications, the executor waits for a circuit from every QPU of the
+family, one after another, before running anything. Therefore:
+
+- If a QPU has no code, the rest are blocked forever. netQMPI avoids it by sending circuits that
+  do nothing to the QPUs without a rank.
+- Independent programs in different QPUs are simulated together: none ends before the slowest one,
+  and all need the same number of shots.
+- An error in a circuit ends the executor, and all the QPUs stop answering.
+
+In a real infrastructure, a QPU without work does not affect the others, and several users can
+use different QPUs at the same time.
+
+**Proposed patch.** [`cunqa-programs.patch`](cunqa-programs.patch). A *program* is the group of QPUs
+whose circuits communicate with each other, or a single QPU if its circuit does not communicate.
+
+- The executor listens to all the QPUs at once, and starts each program as soon as all its QPUs
+  have sent their circuits. The rest can be idle or running other programs.
+- Each program runs in its own process, with only the qubits of its QPUs. Programs do not share any
+  state, and an error, or even the death of the process, is reported only to its QPUs.
+- Each program uses the part of the cores that corresponds to its QPUs.
+- `run` names the program of each circuit, so that circuits of different clients are not mixed.
+  Clients that do not use `run` still work: the program is obtained from the instructions.
+
+Existing programs do not need any change.
+
+**What to know before accepting it:**
+
+- Each program takes between 3 and 16 ms more, the time to create its process and the state of the
+  simulator. It matters only in loops with many very short runs.
+- As the processes are new, the bits left over from previous circuits disappear with quantum
+  communications. Those of previous shots remain, and so do all of them in the other modes.
+- If two clients send programs to the same QPUs at the same moment, their circuits can arrive in
+  different order and wait for each other. The executor detects it and cancels one of them, with an
+  error. Before, it mixed them.
+- It has not been tested with GPUs or with MPI instead of ZMQ between QPUs. With MPI it does not
+  compile, as the new function of the channel is only written for ZMQ.
+
+The patch changes 11 files, one of them new, and adds 3 unit tests. It applies to 3.2.0 and to
+`main` at `d29bf83`, after `cunqa-memory.patch` and `cunqa-reset-clbits.patch`.
 
 ## netQMPI
 
@@ -341,6 +404,12 @@ the tests with one process per rank use 4 vQPUs on 4 different nodes, with 4 dat
 | CUNQA unit tests with patch 1 | All pass | 350 passed (347 without the patch) |
 | Same, adding the patch for the bug | All pass | 357 passed |
 | Checks of that patch: 7 simulators, each without, with classical and with quantum communications | All pass | 245 of 245 |
+| CUNQA unit tests, with patch 9 too | All pass | 360 passed |
+| Checks of patch 9: 19 on each of 7 simulators | All pass | 133 of 133 |
+| netQMPI with 3 ranks on 5 QPUs, without circuits for the spare ones | It ends | Blocked without patch 9; correct with it, with Munich and Aer |
+| The distributed GHZ and Grover's search (`cz`, `mcz` and `cx`), with patch 9 | As without it | As without it |
+| Two programs of 2.4 s at once in different QPUs | About 2.4 s | 2.3 to 2.9 s |
+| A short program while another takes 2.4 s | It does not wait | 0.01 to 0.03 s |
 | Classical communication, bit sent and bit received | Equal in every shot | 500 of 500 |
 | 16-qubit GHZ, patches 1 and 5, 2000 shots: Z basis | Only all 0 or all 1 | 946 and 1054 |
 | Same: average parity in the X basis | +1 | +1.000 |
@@ -363,7 +432,8 @@ Cunqa and Qulacs. All of them gave the expected outcomes:
 | Same, without using the bits | 0.5 | 0.477 to 0.512 |
 | Bits and qubits alternated between the same ranks | `00` | `00` in every shot |
 
-The classical communication test of the first table used Aer. The parity in the X basis is what distinguishes
+The checks of patch 9 include a teleportation, which failed with Qsim in some earlier runs because of
+its bug. The classical communication test of the first table used Aer. The parity in the X basis is what distinguishes
 the GHZ from a classical mixture, which gives the same outcomes in the Z basis.
 
 ## Limitations of the prototype with one process per rank
@@ -376,18 +446,20 @@ the GHZ from a classical mixture, which gives the same outcomes in the Z basis.
 
 ## Suggested order
 
-1. The bug in CUNQA, which affects current results.
+1. The two bugs in CUNQA, which affect current results.
 2. Proposal 1, which is self-contained and answers an open issue.
-3. Proposal 8, which does not need any change in CUNQA.
-4. Proposal 5, once a CUNQA release includes proposal 1.
-5. Proposals 2 and 3, which remove the duplicated code from the prototype.
-6. Proposals 4, 6 and 7, after agreeing on the design.
+3. Proposal 9, which avoids the blocked QPUs without changing any program.
+4. Proposal 8, which does not need any change in CUNQA.
+5. Proposal 5, once a CUNQA release includes proposal 1.
+6. Proposals 2 and 3, which remove the duplicated code from the prototype.
+7. Proposals 4, 6 and 7, after agreeing on the design.
 
 ## Attached files
 
 - `cunqa-memory.patch`: proposal 1, for CUNQA 3.2.0.
 - `cunqa-reset-clbits.patch`: the bug in CUNQA 3.2.0. Apply it after `cunqa-memory.patch` if both
   are used.
+- `cunqa-programs.patch`: proposal 9, for CUNQA 3.2.0. It needs the other two patches of CUNQA.
 - `netqmpi-memory.patch`: proposal 5, for netQMPI 0.4.0.
 - `netqmpi-classical.patch`: proposal 8, for netQMPI 0.4.0.
 - `stale_bits.py`: reproduces the bug in CUNQA.
