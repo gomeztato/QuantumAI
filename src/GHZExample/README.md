@@ -38,7 +38,7 @@ sbatch --wait install.sbatch
 The job took about 8 minutes in our test. The last lines of `install-<job>.log` must include
 `== INSTALLATION OK`. Everything is installed in the `env` folder:
 
-- CUNQA 3.2.0, built with [`patches/cunqa-memory.patch`](patches/cunqa-memory.patch).
+- CUNQA 3.2.0, built with [`cunqa-memory.patch`](../../patches/README.md).
 - A Python environment with netQMPI 0.4.0 and mpi4py 4.1.2.
 
 MPI, Boost, Eigen, Qiskit 1.2.4 and matplotlib come from the QMIO modules. To reinstall,
@@ -149,7 +149,8 @@ one on every QPU.
 | `launch_qpus.sh`, `vqpus.sbatch` | Launch the 4 QPUs, one per node |
 | `vqpu_4q.json` | Qubits of each QPU |
 | `modules.sh`, `activate.sh` | Load the modules and activate the environment |
-| `patches/cunqa-memory.patch` | Change to CUNQA 3.2.0 |
+
+The change to CUNQA 3.2.0 is in the folder of [patches](../../patches/README.md) of the repository.
 
 ## Limitations
 

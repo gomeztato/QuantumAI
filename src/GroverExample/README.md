@@ -99,7 +99,7 @@ cd ../GroverExample
 ```
 
 `install.sh` downloads netQMPI 0.4.0 to the folder `netqmpi` and applies
-[`patches/netqmpi-classical.patch`](patches/netqmpi-classical.patch). The patch is a prototype,
+[`netqmpi-classical.patch`](../../patches/README.md). The patch is a prototype,
 not an official part of netQMPI. It adds the operations that steps 3 and 4 need, which netQMPI
 0.4.0 does not have: sending classical bits to another QPU while the circuit runs (`send_bits`,
 `recv_bits`), gates that depend on them (`c_if`) and Z gates with any number of controls (`mcz`).
@@ -180,9 +180,8 @@ chosen version are used. Other searches that were tried with the version `mcz`:
 | `prog_grover.py` | The netQMPI program. `distributed_mcz` is algorithm 1 of the paper |
 | `decompositions.py` | MCZ gates for each version of the circuit |
 | `draw_mcz.py` | Circuit of a single distributed MCZ, to be drawn |
-| `patches/netqmpi-classical.patch` | Operations added to netQMPI 0.4.0 |
 
-The launcher of the QPUs, the one that runs one process per QPU and the histograms are in
+The patch is in the folder of [patches](../../patches/README.md) of the repository. The launcher of the QPUs, the one that runs one process per QPU and the histograms are in
 [GHZExample](../GHZExample/README.md), where their limitations are also explained.
 
 ## Licence

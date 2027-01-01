@@ -1,0 +1,91 @@
+diff --git a/netqmpi/runtime/adapters/cunqa/cunqa_communicator.py b/netqmpi/runtime/adapters/cunqa/cunqa_communicator.py
+index 36bef7e..fd91863 100644
+--- a/netqmpi/runtime/adapters/cunqa/cunqa_communicator.py
++++ b/netqmpi/runtime/adapters/cunqa/cunqa_communicator.py
+@@ -70,6 +70,7 @@ class CunqaSession:
+         self.communicators: Dict[int, CunqaCommunicator] = {}
+         self.finished: set = set()
+         self.results: Dict[int, Any] = {}
++        self.memory: Dict[int, Any] = {}
+ 
+ 
+ class CunqaCommunicator(QMPICommunicator):
+@@ -195,6 +196,9 @@ class CunqaCommunicator(QMPICommunicator):
+                 f"they can be paired into distributed programs, got {per_rank}.")
+ 
+         per_group: Dict[int, List] = {r: [] for r in ranks}
++        memory_per_group: Dict[int, List] = {r: [] for r in ranks}
++        want_memory = getattr(session.config, "memory", False)
++        run_args = {"memory": True} if want_memory else {}
+         for index in range(counts.pop() if counts else 0):
+             group = {r: communicators[r].circuits[index] for r in ranks}
+             cunqa_circuits = translate_group(group)
+@@ -210,9 +214,12 @@ class CunqaCommunicator(QMPICommunicator):
+                 cunqa_circuits + fillers,
+                 session.qpus + session.idle_qpus,
+                 shots=session.config.shots,
++                **run_args,
+             )
+             for rank, result in zip(ranks, gather(qjobs)):
+                 per_group[rank].append(result.counts)
++                if want_memory:
++                    memory_per_group[rank].append(result.memory)
+ 
+         # A rank that built a single circuit gets its counts directly; one
+         # that built several gets the list, in creation order.
+@@ -220,5 +227,11 @@ class CunqaCommunicator(QMPICommunicator):
+             rank: (group_counts[0] if len(group_counts) == 1 else group_counts)
+             for rank, group_counts in per_group.items()
+         }
++        if want_memory:
++            session.memory = {
++                rank: (shots[0] if len(shots) == 1 else shots)
++                for rank, shots in memory_per_group.items()
++            }
+         for rank in ranks:
++            communicators[rank].memory = session.memory
+             communicators[rank].results = session.results
+diff --git a/netqmpi/runtime/adapters/cunqa/cunqa_executor.py b/netqmpi/runtime/adapters/cunqa/cunqa_executor.py
+index e4cc8c6..9358abb 100644
+--- a/netqmpi/runtime/adapters/cunqa/cunqa_executor.py
++++ b/netqmpi/runtime/adapters/cunqa/cunqa_executor.py
+@@ -61,6 +61,9 @@ class CunqaRunConfig(RunConfig):
+         co_located: Whether the vQPUs are reachable from other nodes
+             (CUNQA's *co-located* mode) rather than only from the node
+             they run on (*hpc* mode).
++        memory: Whether each vQPU also returns its own outcome of every
++            shot, in order, as ``comm.memory``. Needs a CUNQA whose
++            ``run`` supports ``memory=True``.
+     """
+ 
+     qraise: bool = False
+@@ -69,6 +72,7 @@ class CunqaRunConfig(RunConfig):
+     time: str = "00:10:00"
+     family: Optional[str] = None
+     co_located: bool = True
++    memory: bool = False
+ 
+ 
+ #: Settings that only have an effect when the adapter raises the vQPUs.
+diff --git a/netqmpi/sdk/communicator.py b/netqmpi/sdk/communicator.py
+index a33f8c4..daef3dc 100644
+--- a/netqmpi/sdk/communicator.py
++++ b/netqmpi/sdk/communicator.py
+@@ -33,6 +33,9 @@ class QMPICommunicator(ABC):
+     Attributes:
+         circuits: The circuits this rank created, in creation order.
+         results: Measurement counts, filled by the backend after the run.
++        memory: Outcome of every shot of each rank, in order, for the backends
++            that return it when asked to. Shot ``i`` is the same one in every
++            rank, so the program can correlate them.
+             Their shape differs per backend.
+         metrics: What the run measured besides the outcomes (simulated
+             time, entanglement statistics, ...), filled by the backend when
+@@ -53,6 +56,7 @@ class QMPICommunicator(ABC):
+         self._size = size
+         self.circuits: List[Circuit] = []
+         self.results: Dict = {}
++        self.memory: Dict = {}
+         self.metrics: Dict[str, Any] = {}
+ 
+     # ------------------------------------------------------------------

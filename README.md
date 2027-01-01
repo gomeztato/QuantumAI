@@ -15,6 +15,11 @@ This project explores the use of AI to program and investigate new quantum compu
 |---|---|
 | [netQMPIVis](src/netQMPIVis/README.md) | Draws the distributed quantum circuit of a netQMPI program, without running it. |
 
+## Patches
+
+[`patches`](patches/README.md) gathers the changes to other projects that the examples need, and the
+technical note that proposes them to their authors.
+
 Each example and tool has its own requirements and instructions.
 
 ## Requirements
@@ -67,6 +72,7 @@ src/quantumai/    Source code of the package
 src/GHZExample/   Example: GHZ state across 4 virtual QPUs
 src/GroverExample/ Example: distributed Grover's search
 src/netQMPIVis/   Tool: drawings of netQMPI programs
+patches/          Changes to CUNQA and netQMPI
 tests/            Tests
 tools/            Scripts to maintain the project
 docs/             Documentation site and images

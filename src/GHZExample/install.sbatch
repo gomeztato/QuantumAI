@@ -9,7 +9,7 @@
 #SBATCH --output=install-%j.log
 # Installs everything the example needs in ./env. Only needed once:
 #     sbatch --wait install.sbatch
-#   - CUNQA 3.2.0 with patches/cunqa-memory.patch (each QPU returns its shot-by-shot outcomes)
+#   - CUNQA 3.2.0 with ../../patches/cunqa-memory.patch (each QPU returns its shot-by-shot outcomes)
 #   - a Python environment with netQMPI 0.4.0 and mpi4py 4.1.2
 set -o pipefail
 here="$SLURM_SUBMIT_DIR"; env="$here/env"
@@ -21,7 +21,7 @@ source "$here/modules.sh" || fail "the modules could not be loaded"
 
 echo "== Downloading and patching CUNQA"
 git clone -q -c advice.detachedHead=false --depth 1 --branch 3.2.0 https://github.com/CESGA-Quantum/cunqa.git src || fail "CUNQA download"
-git -C src apply --whitespace=nowarn "$here/patches/cunqa-memory.patch" || fail "the patch does not apply"
+git -C src apply --whitespace=nowarn "$here/../../patches/cunqa-memory.patch" || fail "the patch does not apply"
 
 echo "== Building CUNQA"
 # CPM_USE_LOCAL_PACKAGES reuses Eigen and nlohmann_json from the modules

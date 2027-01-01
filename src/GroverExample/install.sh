@@ -7,5 +7,5 @@ fail() { echo "ERROR: $1"; exit 1; }
 [ -d ../GHZExample/env/install ] || fail "install GHZExample first: cd ../GHZExample && sbatch --wait install.sbatch"
 [ -e netqmpi ] && fail "netqmpi already exists; delete it to reinstall"
 git clone -q -c advice.detachedHead=false --depth 1 --branch v0.4.0 https://github.com/NetQIR/netqmpi.git netqmpi || fail "download of netQMPI"
-git -C netqmpi apply --whitespace=nowarn ../patches/netqmpi-classical.patch || fail "the patch does not apply"
+git -C netqmpi apply --whitespace=nowarn "$here/../../patches/netqmpi-classical.patch" || fail "the patch does not apply"
 echo "INSTALLATION OK"
