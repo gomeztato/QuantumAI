@@ -1,0 +1,240 @@
+diff --git a/cunqa/circuit/core.py b/cunqa/circuit/core.py
+index 82ee1206..8f1bb231 100644
+--- a/cunqa/circuit/core.py
++++ b/cunqa/circuit/core.py
+@@ -2692,2 +2692,39 @@ class CunqaCircuit:
+ 
++    def reset_clbits(self, clbits: Union[None, str, int, list[int]] = None) -> None:
++        """
++        Class method to set classical bits to zero while the circuit runs. It can reset all the
++        classical bits, a register or some bits:
++
++            >>> circuit.reset_clbits()          # all of them
++            >>> circuit.reset_clbits("c0")      # a register, by its name
++            >>> circuit.reset_clbits([0, 2])    # some bits
++
++        After it, the bits have a defined value, so they appear in the results as zeros if they are
++        not written again. Those that are never reported, such as the ones received from other
++        circuits, remain so.
++
++        Args:
++            clbits (None | str | int | list[int]): bits to reset. By default, all the classical bits
++                                                   that the circuit has at this point.
++        """
++        if clbits is None:
++            clbits = [c for register in self.classical_regs.values() for c in register]
++        elif isinstance(clbits, str):
++            if clbits not in self.classical_regs:
++                raise ValueError(f"There is no classical register named {clbits}.")
++            clbits = self.classical_regs[clbits]
++        elif isinstance(clbits, int):
++            clbits = [clbits]
++
++        wrong = [c for c in clbits if not 0 <= c < self.num_clbits]
++        if wrong:
++            raise ValueError(f"Classical bits {wrong} are not in the circuit, which has {self.num_clbits}.")
++        if not clbits:
++            return
++        self.is_dynamic = True
++        self.add_instructions({
++            "name": "reset_clbits",
++            "clbits": list(clbits)
++        })
++
+     def save_state(self, pershot: bool = False, label: str = "_method_") -> None:
+diff --git a/cunqa/qpu.py b/cunqa/qpu.py
+index 18eec14e..6c58dbe9 100644
+--- a/cunqa/qpu.py
++++ b/cunqa/qpu.py
+@@ -189,3 +189,5 @@ def run(
+                                     corresponding new values.
+-        run_args: any other run arguments and parameters.
++        run_args: any other run arguments and parameters. With ``reset_clbits=True``, each vQPU
++                  forgets its classical bits after every shot of a dynamic circuit. Otherwise they
++                  keep their values, also for the next circuit, whose results may include them.
+     """
+diff --git a/src/dynamic_circuit/dynamic_circuit.cpp b/src/dynamic_circuit/dynamic_circuit.cpp
+index 4edad149..4320fdd3 100644
+--- a/src/dynamic_circuit/dynamic_circuit.cpp
++++ b/src/dynamic_circuit/dynamic_circuit.cpp
+@@ -524,2 +524,12 @@ DynamicCircuit::DynamicCircuit(const JSON& instructions_json)
+                 }
++                case InstructionType::RESET_CLBITS:
++                {
++                    cunqa_instruction = {
++                        .type = instruction_type,
++                        .payload = ResetClbits{
++                            instruction.at("clbits").get<std::vector<std::size_t>>()
++                        }
++                    };
++                    break;
++                }
+                 case InstructionType::COPY:
+diff --git a/src/dynamic_circuit/dynamic_circuit.hpp b/src/dynamic_circuit/dynamic_circuit.hpp
+index 8a19c73f..1ba1de0f 100644
+--- a/src/dynamic_circuit/dynamic_circuit.hpp
++++ b/src/dynamic_circuit/dynamic_circuit.hpp
+@@ -159,2 +159,5 @@ struct DynamicCircuit : public Circuit{
+                 }
++                else if constexpr (std::is_same_v<T, ResetClbits>) {
++                    instr_json["payload"]["clbits"] = payload.clbits;
++                }
+                 else if constexpr (std::is_same_v<T, Copy>) {
+diff --git a/src/dynamic_circuit/instruction.hpp b/src/dynamic_circuit/instruction.hpp
+index 19f39dcc..11022bf2 100644
+--- a/src/dynamic_circuit/instruction.hpp
++++ b/src/dynamic_circuit/instruction.hpp
+@@ -145,2 +145,6 @@ struct Reset {
+ 
++struct ResetClbits {
++    std::vector<std::size_t> clbits;
++};
++
+ struct Copy {
+@@ -196,2 +200,3 @@ using InstructionVariant = std::variant<
+     Reset,
++    ResetClbits,
+     Copy,
+diff --git a/src/dynamic_circuit/instruction_type.hpp b/src/dynamic_circuit/instruction_type.hpp
+index 4c241785..a0b29641 100644
+--- a/src/dynamic_circuit/instruction_type.hpp
++++ b/src/dynamic_circuit/instruction_type.hpp
+@@ -168,2 +168,3 @@ enum class InstructionType {
+     RESET,
++    RESET_CLBITS,
+     SAVE_STATE,
+@@ -359,2 +360,3 @@ inline constexpr std::array INSTRUCTION_TYPE_ENTRIES{
+     InstructionTypeEntry{"reset", InstructionType::RESET},
++    InstructionTypeEntry{"reset_clbits", InstructionType::RESET_CLBITS},
+     InstructionTypeEntry{"save_state", InstructionType::SAVE_STATE},
+diff --git a/src/sim/backends/classical_comm/cc_executor.cpp b/src/sim/backends/classical_comm/cc_executor.cpp
+index edf650ac..3093d784 100644
+--- a/src/sim/backends/classical_comm/cc_executor.cpp
++++ b/src/sim/backends/classical_comm/cc_executor.cpp
+@@ -99,2 +99,4 @@ JSON CCExecutor::execute(const JSON& quantum_task)
+         simulator_->initialize();
++        if (simulator_->config.reset_clbits)
++            simulator_->forget_clbits();
+         execute_shot_(simulator_.get(), circuit, classical_channel_);
+@@ -106,2 +108,4 @@ JSON CCExecutor::execute(const JSON& quantum_task)
+     float time_taken = duration.count();
++    if (simulator_->config.reset_clbits)    // and after the last shot
++        simulator_->forget_clbits();
+ 
+diff --git a/src/sim/backends/no_comm/nc_executor.cpp b/src/sim/backends/no_comm/nc_executor.cpp
+index a8528ab6..90ca87de 100644
+--- a/src/sim/backends/no_comm/nc_executor.cpp
++++ b/src/sim/backends/no_comm/nc_executor.cpp
+@@ -23,2 +23,4 @@ JSON NCExecutor::custom_execute_()
+         simulator_->initialize();
++        if (simulator_->config.reset_clbits)
++            simulator_->forget_clbits();
+         for (std::size_t pc = 0; pc < circuit.instructions.size(); ++pc) {
+@@ -66,2 +68,4 @@ JSON NCExecutor::custom_execute_()
+     float time_taken = duration.count();
++    if (simulator_->config.reset_clbits)    // and after the last shot
++        simulator_->forget_clbits();
+ 
+diff --git a/src/sim/backends/quantum_comm/qc_executor.cpp b/src/sim/backends/quantum_comm/qc_executor.cpp
+index f9c3a3ca..ccd14dc8 100644
+--- a/src/sim/backends/quantum_comm/qc_executor.cpp
++++ b/src/sim/backends/quantum_comm/qc_executor.cpp
+@@ -278,2 +278,14 @@ void execute_shot_(
+ 
++// Each QPU only forgets its own classical bits, and only if it has been asked to
++void forget_clbits_(
++    std::shared_ptr<cunqa::sim::Simulator> simulator,
++    const std::vector<QuantumTask>& quantum_tasks,
++    const std::vector<std::size_t>& zero_clbits
++)
++{
++    for (std::size_t t = 0; t < quantum_tasks.size(); ++t)
++        if (quantum_tasks[t].config.reset_clbits)
++            simulator->forget_clbits(zero_clbits[t], zero_clbits[t] + quantum_tasks[t].config.num_clbits);
++}
++
+ void update_measures_(
+@@ -418,2 +430,3 @@ void QCExecutor::run()
+             simulator_->initialize();
++            forget_clbits_(simulator_, quantum_tasks, zero_clbits_);
+ 
+@@ -428,2 +441,3 @@ void QCExecutor::run()
+         float time_taken = duration.count();
++        forget_clbits_(simulator_, quantum_tasks, zero_clbits_); // and after the last shot
+ 
+diff --git a/src/sim/run_config.hpp b/src/sim/run_config.hpp
+index d9a634e1..65c94f2e 100644
+--- a/src/sim/run_config.hpp
++++ b/src/sim/run_config.hpp
+@@ -20,2 +20,3 @@ struct RunConfig {
+     int num_clbits;
++    bool reset_clbits = false; // Forget the classical bits of this QPU after every shot
+     int seed;
+@@ -33,2 +34,3 @@ struct RunConfig {
+         avoid_parallelization = config.at("avoid_parallelization");
++        reset_clbits = config.value("reset_clbits", false);
+         is_dynamic = config.at("is_dynamic");
+@@ -48,2 +50,3 @@ struct RunConfig {
+         simulator_specifics.erase("num_clbits");
++        simulator_specifics.erase("reset_clbits");
+         simulator_specifics.erase("seed");
+@@ -61,2 +64,3 @@ struct RunConfig {
+         json["num_clbits"] = num_clbits;
++        json["reset_clbits"] = reset_clbits;
+         json["seed"] = seed;
+diff --git a/src/sim/simulator.hpp b/src/sim/simulator.hpp
+index 2640d75d..5b91ebcc 100644
+--- a/src/sim/simulator.hpp
++++ b/src/sim/simulator.hpp
+@@ -36,2 +36,14 @@ public:
+     }
++    // Forget the values of some classical bits, as if they had never been written
++    void forget_clbits(std::size_t begin, std::size_t end)
++    {
++        creg.erase(creg.lower_bound(begin), creg.lower_bound(end));
++        save_clbit.erase(save_clbit.lower_bound(begin), save_clbit.lower_bound(end));
++    }
++    // Forget all of them, also those of a previous circuit with more bits than this one
++    void forget_clbits()
++    {
++        creg.clear();
++        save_clbit.clear();
++    }
+     virtual std::string get_name() const = 0;
+@@ -176,2 +188,12 @@ public:
+ 
++    // The same in every simulator, as the quantum state does not change
++    virtual void apply_gate([[maybe_unused]] const InstructionType& type, const ResetClbits& payload)
++    {
++        for (const auto& clbit : payload.clbits) {
++            creg[clbit] = false;
++            // Those that are not reported, such as the ones of the protocols, remain so
++            save_clbit.try_emplace(clbit, true);
++        }
++    }
++
+     virtual void apply_gate(const InstructionType& type, const Copy& payload)
+diff --git a/tests/circuit/test_core.py b/tests/circuit/test_core.py
+index 9fef241b..041ebbfe 100644
+--- a/tests/circuit/test_core.py
++++ b/tests/circuit/test_core.py
+@@ -628 +628,19 @@ def test_gen_ent_rejects_invalid_circuit_type():
+         c1.gen_ent(1, [123], tag="t")
++
++
++@pytest.mark.parametrize("clbits, expected", [
++    (None, [0, 1, 2, 3, 4]), ("other", [3, 4]), (1, [1]), ([0, 2], [0, 2])])
++def test_reset_clbits(clbits, expected):
++    circuit = CunqaCircuit(1, 3)
++    circuit.add_cl_register("other", 2)
++    circuit.reset_clbits(clbits)
++    assert circuit.instructions == [{"name": "reset_clbits", "clbits": expected}]
++    assert circuit.is_dynamic
++
++
++@pytest.mark.parametrize("clbits", ["missing", 3, [0, -1]])
++def test_reset_clbits_refuses_unknown_bits(clbits):
++    circuit = CunqaCircuit(1, 3)
++    with pytest.raises(ValueError):
++        circuit.reset_clbits(clbits)
++    assert circuit.instructions == []

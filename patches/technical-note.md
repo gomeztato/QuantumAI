@@ -5,7 +5,7 @@
 | **For** | The authors of [CUNQA](https://github.com/CESGA-Quantum/cunqa) and [netQMPI](https://github.com/NetQIR/netqmpi) |
 | **From** | Andrés Gómez, CESGA |
 | **Date** | 1 January 2027 |
-| **Status** | Draft for discussion, version 4. Proposal 8 now includes gates with several qubits |
+| **Status** | Draft for discussion, version 5. It adds a patch for the bug in CUNQA |
 | **Versions** | CUNQA 3.2.0, netQMPI 0.4.0, on QMIO |
 
 ## Summary
@@ -29,7 +29,7 @@ ask from you:
 
 | # | Project | Proposal | Status | Decision needed |
 |---|---|---|---|---|
-| – | CUNQA | **Bug:** bits of a circuit appear in the next one | Reproduced, cause found | Fix it |
+| – | CUNQA | **Bug:** bits of a circuit appear in the next one | Patch, tested | An option, or always? |
 | 1 | CUNQA | `run(..., memory=True)` and `Result.memory` | Patch, tested | Accept the interface? |
 | 2 | CUNQA | Submit one circuit of a distributed program | Prototype outside CUNQA | Where should it live? |
 | 3 | CUNQA | Per-circuit halves of the telegate helpers | Prototype outside CUNQA | Where should they live? |
@@ -65,18 +65,45 @@ that measures two bits, another that measures only one returns `{'11': 10}` inst
 
 | Simulator | Result |
 |---|---|
-| Munich, Cunqa, Qulacs | Wrong |
+| Munich, Cunqa, Qulacs, Maestro, Qsim, Quest | Wrong |
 | Aer | Correct |
-| Maestro, Qsim, QuEST | Not tested; the code has the same pattern |
+
+It happens without communications, with classical and with quantum communications. In the last
+case, **a QPU can also return bits measured by another one**: they share the register, and the part
+of each QPU depends on the sizes of the circuits. It also happens between the shots of a circuit:
+if a measurement is conditional, the shots that skip it return the outcome of an earlier shot.
 
 **Cause.** The classical register of the simulator, `creg`, outlives the circuit. Of all the
 adapters, only the one for Aer empties it in `clear()`; the others only reset the quantum
 state. This is also the case in `main` at `d29bf83`.
 
-**Suggested fix.** Empty `creg`, and probably `save_clbit`, in `clear()` in every adapter, or
-once in the base class. We have not tested it.
+**Proposed patch.** [`cunqa-reset-clbits.patch`](cunqa-reset-clbits.patch) does not change the
+current behaviour. It adds two ways of cleaning the classical bits:
 
-**Meanwhile**, programs can read only the rightmost bits, those that the circuit measures, if
+```python
+run(circuits, qpus, shots=1000, reset_clbits=True)   # forget them after every shot
+
+circuit.reset_clbits()          # set all of them to zero while the circuit runs
+circuit.reset_clbits("c0")      # or a register, by its name
+circuit.reset_clbits([0, 2])    # or some bits
+```
+
+- With the option, each QPU forgets its own bits before the first shot and after every shot.
+  The bits that the circuit does not measure are not returned, as with Aer. With quantum
+  communications, each QPU only cleans its part of the register, and only if it was asked to.
+- The operation gives the bits a value, so they are returned as zeros if they are not written
+  again. It makes the circuit dynamic and does not change the qubits.
+
+netQMPI cannot use the option yet: its CUNQA backend only passes `shots` to `run`.
+
+The patch changes 12 files, including 7 new unit tests. It applies to 3.2.0 and to `main` at
+`d29bf83`, alone or after `cunqa-memory.patch`.
+
+**Decision needed.** Whether the option should be off by default, as in the patch, or the bits
+should always be forgotten. The first one keeps the results of existing programs, but those who do
+not know the option will still get wrong bits.
+
+**Without the patch**, programs can read only the rightmost bits, those that the circuit measures, if
 they are the lowest-numbered ones.
 
 The attached `stale_bits.py` reproduces it with CUNQA alone:
@@ -312,6 +339,8 @@ the tests with one process per rank use 4 vQPUs on 4 different nodes, with 4 dat
 | Test | Expected | Result |
 |---|---|---|
 | CUNQA unit tests with patch 1 | All pass | 350 passed (347 without the patch) |
+| Same, adding the patch for the bug | All pass | 357 passed |
+| Checks of that patch: 7 simulators, each without, with classical and with quantum communications | All pass | 245 of 245 |
 | Classical communication, bit sent and bit received | Equal in every shot | 500 of 500 |
 | 16-qubit GHZ, patches 1 and 5, 2000 shots: Z basis | Only all 0 or all 1 | 946 and 1054 |
 | Same: average parity in the X basis | +1 | +1.000 |
@@ -357,6 +386,8 @@ the GHZ from a classical mixture, which gives the same outcomes in the Z basis.
 ## Attached files
 
 - `cunqa-memory.patch`: proposal 1, for CUNQA 3.2.0.
+- `cunqa-reset-clbits.patch`: the bug in CUNQA 3.2.0. Apply it after `cunqa-memory.patch` if both
+  are used.
 - `netqmpi-memory.patch`: proposal 5, for netQMPI 0.4.0.
 - `netqmpi-classical.patch`: proposal 8, for netQMPI 0.4.0.
 - `stale_bits.py`: reproduces the bug in CUNQA.

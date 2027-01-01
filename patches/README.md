@@ -6,10 +6,12 @@ proposed to their authors. **None of them is an official part of those projects.
 | Patch | For | What it adds | Proposal | Used by |
 |---|---|---|---|---|
 | [`cunqa-memory.patch`](cunqa-memory.patch) | [CUNQA](https://github.com/CESGA-Quantum/cunqa) 3.2.0 | `run(..., memory=True)`: each QPU returns its outcomes shot by shot | 1 | [GHZExample](../src/GHZExample/README.md), [GroverExample](../src/GroverExample/README.md) |
+| [`cunqa-reset-clbits.patch`](cunqa-reset-clbits.patch) | [CUNQA](https://github.com/CESGA-Quantum/cunqa) 3.2.0 | `run(..., reset_clbits=True)`: each QPU forgets its classical bits after every shot. `circuit.reset_clbits()`: sets all the classical bits, a register or some bits to zero | Bug | |
 | [`netqmpi-memory.patch`](netqmpi-memory.patch) | [netQMPI](https://github.com/NetQIR/netqmpi) 0.4.0 | `comm.memory`, with the previous outcomes, in its CUNQA backend | 5 | |
 | [`netqmpi-classical.patch`](netqmpi-classical.patch) | [netQMPI](https://github.com/NetQIR/netqmpi) 0.4.0 | Classical bits between ranks (`send_bits`, `recv_bits`), conditional gates (`c_if`) and `mcz` | 8 | [GroverExample](../src/GroverExample/README.md) |
 
-The two patches of netQMPI can be used together, in any order. To apply a patch, from the root of
+The two patches of netQMPI can be used together, in any order. Those of CUNQA also, but
+`cunqa-memory.patch` has to be applied first. To apply a patch, from the root of
 the project that it changes:
 
 ```bash
