@@ -1,21 +1,21 @@
 """Prototype: netQMPI on CUNQA with one MPI process per rank.
 
+Usage::
+
     srun --mpi=pmix -N 4 -n 4 python netqmpi_mpi.py --family FAMILY \\
         [--shots 1000] [--log-level info] program.py [program arguments]
 
-Overview
---------
 netQMPI 0.4.0 runs all the ranks in a single process. Here each rank is an MPI
 process that, as in a real infrastructure:
 
-  1. only uses the virtual QPU located on its own node;
-  2. only translates its own circuit to CUNQA;
-  3. only receives the outcomes of its own QPU.
+1. only uses the virtual QPU located on its own node;
+2. only translates its own circuit to CUNQA;
+3. only receives the outcomes of its own QPU.
 
-Anything else is shared explicitly through MPI, with comm.mpi.
+Anything else is shared explicitly through MPI, with ``comm.mpi``.
 
-The program is a regular netQMPI one: a file with main(env). The arguments that
-follow its name are passed to it in sys.argv.
+The program is a regular netQMPI one: a file with ``main(env)``. The arguments that
+follow its name are passed to it in ``sys.argv``.
 
 The two halves of expose/unexpose follow cat_entangler and cat_disentangler from
 CUNQA, and MPICommunicator._submit follows cunqa.qpu.run (both Apache-2.0).
@@ -41,11 +41,17 @@ from netqmpi.sdk.operations import Expose, QRecv, QSend, Unexpose
 
 # Programs use child loggers ("netqmpi_mpi.xxx") and inherit the level and format.
 log = logging.getLogger("netqmpi_mpi")
+#: Logging levels that can be chosen with ``--log-level``.
 LEVELS = ("debug", "info", "warning", "error")
 
 
 def setup_logging(level, rank):
-    """Set up our logger only, so that those of other libraries are not enabled."""
+    """Set up our logger only, so that those of other libraries are not enabled.
+
+    Args:
+        level (str): One of :data:`LEVELS`.
+        rank (int): Rank shown in each message.
+    """
     node = os.getenv("SLURMD_NODENAME", "local")
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(logging.Formatter(
@@ -71,6 +77,10 @@ def emit_expose(adapter, op):
     share a GHZ on their communication qubits and the root links it to its data
     qubit. Every rank computes the same tag (op.tag), which CUNQA uses to match
     the halves at run time.
+
+    Args:
+        adapter (CunqaCircuitAdapter): Circuit of this rank.
+        op (netqmpi.sdk.operations.Expose): Operation to translate.
     """
     c, comm, rank = adapter.cunqa_circuit, adapter.comm_qubit_of(op.comm_slot), adapter.comm.rank
     clbit = adapter._cl(op.clbits[0])
@@ -97,6 +107,10 @@ def emit_unexpose(adapter, op):
 
     Each receiver measures its communication qubit in the X basis and sends the
     bit. The root corrects the phase of its qubit if it receives an odd number of ones.
+
+    Args:
+        adapter (CunqaCircuitAdapter): Circuit of this rank.
+        op (netqmpi.sdk.operations.Unexpose): Operation to translate.
     """
     c, comm, rank = adapter.cunqa_circuit, adapter.comm_qubit_of(op.comm_slot), adapter.comm.rank
     root, receivers = op.ranks[0], op.ranks[1:]
@@ -119,7 +133,14 @@ def emit_unexpose(adapter, op):
 
 
 def translate_local(adapter):
-    """Translate the circuit of a single rank, without seeing the others."""
+    """Translate the circuit of a single rank, without seeing the others.
+
+    Args:
+        adapter (CunqaCircuitAdapter): Circuit recorded by netQMPI.
+
+    Returns:
+        cunqa.circuit.CunqaCircuit: The circuit, ready to be submitted.
+    """
     adapter.prepare()       # reserves communication qubits and protocol bits
     for op in adapter.ops.flatten():
         if isinstance(op, Expose):
@@ -132,7 +153,15 @@ def translate_local(adapter):
 
 
 def communication_calls(adapter):
-    """Calls that need a counterpart: {key: ranks that have to make the call}"""
+    """List the calls of a circuit that need a counterpart on other ranks.
+
+    Args:
+        adapter (CunqaCircuitAdapter): Circuit recorded by netQMPI.
+
+    Returns:
+        dict[tuple[str, str], set[int]]: For each call, given by its type and tag, the
+        ranks that have to make it.
+    """
     rank, calls = adapter.comm.rank, {}
     for op in adapter.ops.flatten():
         if isinstance(op, QSend):
@@ -151,9 +180,15 @@ def communication_calls(adapter):
 class MPICommunicator(CunqaCommunicator):
     """Communicator of one process: it only holds the results of its own rank.
 
-    Additional attributes:
-        mpi: mpi4py communicator, for the classical communication of the program.
-        results, memory: counts and sequence of outcomes, {own rank: data}.
+    Args:
+        mpi (mpi4py.MPI.Comm): MPI communicator with one process per rank.
+        qpu (cunqa.qpu.QPU): Virtual QPU of this node.
+        config (CunqaRunConfig): Run configuration.
+
+    Attributes:
+        mpi (mpi4py.MPI.Comm): For the classical communication of the program.
+        results (dict): Counts of this rank, as ``{rank: counts}``.
+        memory (dict): Outcomes of this rank shot by shot, as ``{rank: outcomes}``.
     """
 
     def __init__(self, mpi, qpu, config):
@@ -165,13 +200,17 @@ class MPICommunicator(CunqaCommunicator):
 
     @property
     def qpu_qubits(self):
-        """Qubits of the QPU of this node: (data, communication)."""
+        """tuple[int, int]: Data and communication qubits of the QPU of this node."""
         return tuple(self._qpu.backend["num_qubits"])
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """On leaving "with comm:", run the circuits created inside.
+        """Run the circuits created inside the ``with comm:`` block.
 
         This is a collective operation: all the ranks must get here.
+
+        Raises:
+            RuntimeError: If the ranks have created a different number of circuits,
+                or if a communication has no counterpart.
         """
         if exc_type is not None:
             return None
@@ -198,6 +237,12 @@ class MPICommunicator(CunqaCommunicator):
 
         Otherwise CUNQA would wait forever for the missing half. Only the list of
         calls made by each rank is exchanged, not the circuits.
+
+        Args:
+            adapter (CunqaCircuitAdapter): Circuit of this rank.
+
+        Raises:
+            RuntimeError: If any call is missing, naming the rank that should make it.
         """
         everyone = self.mpi.allgather(communication_calls(adapter))
         problems = set()
@@ -214,6 +259,15 @@ class MPICommunicator(CunqaCommunicator):
 
         Equivalent to cunqa.qpu.run, which needs the circuits of all the ranks to
         know on which QPU each one is. Here the QPU directory provides it.
+
+        Args:
+            circuit (cunqa.circuit.CunqaCircuit): Translated circuit of this rank.
+
+        Returns:
+            cunqa.qjob.QJob: The submitted job.
+
+        Raises:
+            ValueError: If the circuit does not fit in the QPU.
         """
         ids = {_name(r): q for r, q in enumerate(self._qpu_ids)}
         ir = to_ir(circuit)
@@ -235,10 +289,25 @@ class MPIExecutor:
     """The minimum that Environment needs from an executor."""
 
     def create_circuit(self, num_qubits, num_clbits, comm):
+        """Create an empty circuit for a rank.
+
+        Args:
+            num_qubits (int): Data qubits.
+            num_clbits (int): Classical bits.
+            comm (MPICommunicator): Communicator of the rank.
+
+        Returns:
+            CunqaCircuitAdapter: The circuit.
+        """
         return CunqaCircuitAdapter(num_qubits, num_clbits, comm)
 
 
 def parse_args():
+    """Read the command-line arguments.
+
+    Returns:
+        argparse.Namespace: ``family``, ``shots``, ``log_level``, ``script`` and ``args``.
+    """
     parser = argparse.ArgumentParser(description="Runs a netQMPI program with one MPI process per rank.")
     parser.add_argument("--family", required=True, help="family of the virtual QPUs already launched")
     parser.add_argument("--shots", type=int, default=1000, help="number of shots (default: 1000)")
@@ -249,6 +318,10 @@ def parse_args():
 
 
 def main():
+    """Run a netQMPI program on the virtual QPU of this node.
+
+    If any rank fails, all the processes are aborted so that none is left waiting.
+    """
     args, world = parse_args(), MPI.COMM_WORLD
     setup_logging(args.log_level, world.Get_rank())
     try:

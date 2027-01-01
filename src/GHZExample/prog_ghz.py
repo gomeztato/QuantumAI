@@ -1,23 +1,34 @@
 """GHZ state shared by all the QPUs, verified and with histograms.
 
 Arguments:
-    -n, --qubits N    data qubits used on each QPU (default: 4)
-    -o, --output F    image with the histograms (default: ghz_histogram.png)
+
+``-n``, ``--qubits``
+    Data qubits used on each QPU (default: 4).
+``-o``, ``--output``
+    Image with the histograms (default: ``ghz_histogram.png``).
 
 Steps:
-    1. Each process checks that the QPU of its node supports N qubits. If any of
-       them does not, all the processes exit with code 2 without running anything.
-    2. The GHZ is created and each QPU measures its qubits in the Z basis.
-    3. It is repeated measuring in the X basis. The Z basis is not enough: a
-       classical mixture of "all 0" and "all 1" would give the same outcomes. In
-       the X basis only the GHZ has parity +1.
-    4. Control: coherence is destroyed on purpose and the parity must be ~0.
-    5. Process 0 gathers the sequences, groups them and draws the histograms.
 
-The amount of information is set with the --log-level option of netqmpi_mpi.py:
-    debug    also details of each QPU and the first outcomes
-    info     configuration, results and checks
-    warning  problems only          error  failures only
+1. Each process checks that the QPU of its node supports N qubits. If any of
+   them does not, all the processes exit with code 2 without running anything.
+2. The GHZ is created and each QPU measures its qubits in the Z basis.
+3. It is repeated measuring in the X basis. The Z basis is not enough: a
+   classical mixture of "all 0" and "all 1" would give the same outcomes. In
+   the X basis only the GHZ has parity +1.
+4. Control: coherence is destroyed on purpose and the parity must be about 0.
+5. Process 0 gathers the sequences, groups them and draws the histograms.
+
+The amount of information is set with the ``--log-level`` option of
+:mod:`netqmpi_mpi`:
+
+``debug``
+    Also details of each QPU and the first outcomes.
+``info``
+    Configuration, results and checks.
+``warning``
+    Problems only.
+``error``
+    Failures only.
 """
 import argparse
 import logging
@@ -28,10 +39,22 @@ from collections import Counter
 from histogram import draw_histograms
 
 log = logging.getLogger("netqmpi_mpi.ghz")
-ROOT = 0        # rank that starts the GHZ and gathers the results
+#: Rank that starts the GHZ and gathers the results.
+ROOT = 0
 
 
 def positive(text):
+    """Convert a command-line argument into a positive integer.
+
+    Args:
+        text (str): Value given by the user.
+
+    Returns:
+        int: The value.
+
+    Raises:
+        argparse.ArgumentTypeError: If it is lower than 1.
+    """
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError("must be 1 or more")
@@ -39,6 +62,11 @@ def positive(text):
 
 
 def parse_args():
+    """Read the arguments of the program.
+
+    Returns:
+        argparse.Namespace: ``qubits`` and ``output``.
+    """
     parser = argparse.ArgumentParser(prog="prog_ghz.py", description="GHZ state shared by all the QPUs.")
     parser.add_argument("-n", "--qubits", type=positive, default=4, metavar="N", help="data qubits per QPU")
     parser.add_argument("-o", "--output", default="ghz_histogram.png", help="output image")
@@ -50,6 +78,13 @@ def check_infrastructure(comm, n):
 
     Each process only queries the QPU of its own node. The answer is shared so
     that all of them take the same decision and none is left waiting.
+
+    Args:
+        comm (netqmpi_mpi.MPICommunicator): Communicator of this rank.
+        n (int): Data qubits needed on each QPU.
+
+    Raises:
+        SystemExit: With code 2, if any QPU is too small.
     """
     data, communication = comm.qpu_qubits
     need_comm = 1 if comm.size > 1 else 0       # used by expose
@@ -65,7 +100,18 @@ def check_infrastructure(comm, n):
 
 
 def build_ghz(comm, circuit, n, dephase=False):
-    """Prepare (|00...0> + |11...1>)/sqrt(2) on the n qubits of every QPU."""
+    """Prepare the GHZ state on the first n qubits of every QPU.
+
+    The state is ``(|00...0> + |11...1>)/sqrt(2)`` over the qubits of all the QPUs.
+    All the ranks must call this function.
+
+    Args:
+        comm (netqmpi_mpi.MPICommunicator): Communicator of this rank.
+        circuit (netqmpi.sdk.circuit.Circuit): Circuit of this rank.
+        n (int): Data qubits used on each QPU.
+        dephase (bool): If true, destroy the superposition on purpose. It leaves a
+            classical mixture, used as a negative control.
+    """
     others = [r for r in range(comm.size) if r != ROOT]
     if comm.rank == ROOT:
         circuit.h(0)                    # initial superposition
@@ -82,7 +128,17 @@ def build_ghz(comm, circuit, n, dephase=False):
 
 
 def measure_ghz(env, n, basis="z", dephase=False):
-    """Run the GHZ and return the sequence of outcomes of the QPU of this rank."""
+    """Run the GHZ and return the outcomes of the QPU of this rank.
+
+    Args:
+        env (netqmpi.sdk.environment.Environment): Environment of this rank.
+        n (int): Data qubits used on each QPU.
+        basis (str): Measurement basis, ``"z"`` or ``"x"``.
+        dephase (bool): See :func:`build_ghz`.
+
+    Returns:
+        list[str]: One string of n bits per shot, in execution order.
+    """
     comm = env.comm
     with comm:
         # Classical bit n is only used by the control without coherence
@@ -99,8 +155,15 @@ def measure_ghz(env, n, basis="z", dephase=False):
 def gather_shots(comm, mine):
     """Gather the sequences of all the QPUs on the root and join them shot by shot.
 
-    Returns (global counts, [counts of each QPU]) on the root and None elsewhere.
     Shot i is the same one on every QPU: that is why they can be joined by position.
+
+    Args:
+        comm (netqmpi_mpi.MPICommunicator): Communicator of this rank.
+        mine (list[str]): Outcomes of the QPU of this rank.
+
+    Returns:
+        tuple[collections.Counter, list[collections.Counter]] | None: On the root, the
+        global counts and those of each QPU. On the other ranks, ``None``.
     """
     sequences = comm.mpi.gather(mine, root=ROOT)
     if comm.rank != ROOT:
@@ -110,17 +173,42 @@ def gather_shots(comm, mine):
 
 
 def parity(counts):
-    """Average parity: +1 if the number of ones is always even, 0 if it is random."""
+    """Compute the average parity of the outcomes.
+
+    Args:
+        counts (collections.Counter): Number of times each outcome appears.
+
+    Returns:
+        float: +1 if the number of ones is always even, -1 if it is always odd and
+        about 0 if it is random.
+    """
     return sum(v * (-1) ** k.count("1") for k, v in counts.items()) / sum(counts.values())
 
 
 def report(ok, text, *values):
-    """Log a check: info if it passes, error if it does not."""
+    """Log a check, as info if it passes and as an error if it does not.
+
+    Args:
+        ok (bool): Whether the check passes.
+        text (str): Message, with the format of :mod:`logging`.
+        *values: Values for the message.
+
+    Returns:
+        bool: The value of ``ok``.
+    """
     log.log(logging.INFO if ok else logging.ERROR, ("OK     " if ok else "FAILED ") + text, *values)
     return ok
 
 
 def main(env=None):
+    """Create, verify and plot the GHZ. Every rank runs this function.
+
+    Args:
+        env (netqmpi.sdk.environment.Environment): Environment of this rank.
+
+    Raises:
+        SystemExit: With code 1 if a check fails, or 2 if some QPU is too small.
+    """
     args, comm = parse_args(), env.comm
     n = args.qubits
     if comm.rank == ROOT:

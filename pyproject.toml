@@ -14,6 +14,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest"]
+docs = ["sphinx>=8.1", "furo", "myst-parser>=4"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

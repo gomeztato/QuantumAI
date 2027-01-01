@@ -1,0 +1,10 @@
+/* The CESGA logo is wide: align it with the left edge of the sidebar */
+.sidebar-logo {
+  margin: 0;
+  max-width: 200px;
+}
+
+/* On wide screens, Furo moves the sidebar content towards the centre: keep it on the left */
+.sidebar-drawer {
+  justify-content: flex-start;
+}

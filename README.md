@@ -30,13 +30,27 @@ On Linux or macOS, activate the environment with `source .venv/bin/activate`.
 pytest
 ```
 
+## Documentation
+
+Generated from the docstrings of the code with [Sphinx](https://www.sphinx-doc.org/):
+
+```
+pip install -e ".[docs]"
+sphinx-build -W docs docs/_build/html
+```
+
+Then open `docs/_build/html/index.html`. On GitHub, the
+[Documentation](.github/workflows/docs.yml) action generates it on every change to `main`
+and keeps it as a downloadable artifact of the run.
+
 ## Structure
 
 ```
 src/quantumai/    Source code of the package
 src/GHZExample/   Example: GHZ state across 4 virtual QPUs
 tests/            Tests
-docs/images/      Documentation images
+docs/             Documentation site and images
+.github/          GitHub actions
 pyproject.toml    Metadata, dependencies and configuration
 ```
 

@@ -4,12 +4,21 @@ matplotlib.use("Agg")       # no display: compute nodes do not have one
 import matplotlib.pyplot as plt
 
 BAR, TEXT, MUTED, GRID = "#257de0", "#191919", "#666666", "#e4e4e4"
-MAX_BARS = 12               # beyond this, the least frequent outcomes are added up as "others"
-COLUMNS = 4                 # QPU histograms per row
+#: Maximum number of bars. Beyond it, the least frequent outcomes are added up as "others".
+MAX_BARS = 12
+#: Number of QPU histograms per row.
+COLUMNS = 4
 
 
 def _top(counts):
-    """Outcomes sorted by value, grouping the least frequent ones if there are many."""
+    """Sort the outcomes by value, grouping the least frequent ones if there are many.
+
+    Args:
+        counts (collections.Counter): Number of times each outcome appears.
+
+    Returns:
+        list[tuple[str, int]]: Outcome and count of each bar, at most ``MAX_BARS``.
+    """
     if len(counts) <= MAX_BARS:
         return sorted(counts.items())
     common = counts.most_common(MAX_BARS - 1)
@@ -18,6 +27,15 @@ def _top(counts):
 
 
 def _panel(ax, counts, title, ymax, width_inches):
+    """Draw one histogram.
+
+    Args:
+        ax (matplotlib.axes.Axes): Axes to draw on.
+        counts (collections.Counter): Number of times each outcome appears.
+        title (str): Title of the panel.
+        ymax (int): Highest count of all the panels, so that they share the scale.
+        width_inches (float): Width of the panel, used to size bars and labels.
+    """
     items = _top(counts)
     x = range(len(items))
     slots = max(len(items), 2)
@@ -40,7 +58,17 @@ def _panel(ax, counts, title, ymax, width_inches):
 
 
 def draw_histograms(joint, per_qpu, path, title):
-    """Save to path the global histogram and, below it, one per QPU."""
+    """Save an image with the global histogram and, below it, one per QPU.
+
+    All the panels share the vertical scale. If there are more than ``MAX_BARS``
+    different outcomes, the least frequent ones are added up in a single bar.
+
+    Args:
+        joint (collections.Counter): Counts of all the QPUs combined shot by shot.
+        per_qpu (list[collections.Counter]): Counts of each QPU, in rank order.
+        path (str): Image file to create. Its extension sets the format.
+        title (str): Title of the figure.
+    """
     columns = min(len(per_qpu), COLUMNS)
     rows = -(-len(per_qpu) // columns)          # division rounded up
     width = max(7.5, 2.9 * columns)
