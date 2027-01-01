@@ -70,7 +70,7 @@ jobs:
       - name: Draw the examples and compile them
         run: |
           mkdir drawings
-          for example in ghz teleport missing_recv; do
+          for example in ghz teleport missing_recv qft; do
             # missing_recv.py has an error on purpose, so its exit code is 1
             netqmpivis -n 2 -f tex,tikz -o "drawings/$example" "examples/$example.py" || [ $? -eq 1 ]
           done

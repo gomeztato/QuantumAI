@@ -4,7 +4,7 @@ import logging
 import sys
 from pathlib import Path
 
-from netqmpivis.drawing import FORMATS, output_paths, save
+from netqmpivis.drawing import COLUMNS, FORMATS, output_paths, save
 from netqmpivis.layout import arrange
 from netqmpivis.tracer import TraceError, trace
 
@@ -39,7 +39,7 @@ def parse_args(argv=None):
         argv (list[str] | None): Arguments. By default, those of the process.
 
     Returns:
-        argparse.Namespace: ``ranks``, ``output``, ``format``, ``log_level``, ``script`` and ``args``.
+        argparse.Namespace: ``ranks``, ``output``, ``format``, ``columns``, ``log_level``, ``script`` and ``args``.
     """
     parser = argparse.ArgumentParser(prog="netqmpivis", description="Draws the distributed circuit of a netQMPI program. "
                                      "The quantum part is not run, but the classical code of the program is.")
@@ -47,6 +47,8 @@ def parse_args(argv=None):
     parser.add_argument("-o", "--output", help="file to create; its extension sets the format (default: <program>.png)")
     parser.add_argument("-f", "--format", type=formats, default=[], metavar="FORMAT[,FORMAT...]",
                         help="formats to create, instead of the extension of the output: " + ", ".join(f[1:] for f in FORMATS))
+    parser.add_argument("-c", "--columns", type=int, default=COLUMNS,
+                        help=f"longest row; longer circuits continue below, and 0 is no limit (default: {COLUMNS})")
     parser.add_argument("--log-level", choices=LEVELS, default="info", help="amount of information (default: info)")
     parser.add_argument("script", help="netQMPI program with a main(env) function")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments of the program")
@@ -73,7 +75,7 @@ def main(argv=None):
         for program, path in zip(programs, paths):
             files = [path.with_suffix(suffix) for suffix in args.format] or [path]
             for file in files:
-                save(program, file)
+                save(program, file, args.columns)
             layout = arrange(program)
             kinds = [event.kind for event in layout.events if not event.problem]
             log.info("%s: qubits sent: %d, qubits lent: %d, bit transfers: %d, columns: %d. Saved to %s", program.name,

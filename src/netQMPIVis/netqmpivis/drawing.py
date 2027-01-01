@@ -24,6 +24,8 @@ LEFT = 2.6          # space for the names of ranks and wires, in columns
 # Names of the colours in the TikZ code, where they can be changed
 COLORS = {INK: "nqInk", MUTED: "nqMuted", WIRE: "nqWire", BAND: "nqBand", TRANSFER: "nqTransfer", EXPOSE: "nqExpose",
           PROBLEM: "nqProblem", MEASURE: "nqMeasure", MEASURE_FILL: "nqMeasureFill", "white": "white"}
+#: Longest row, in columns. Longer circuits continue in another row, below.
+COLUMNS = 20
 #: Formats that can be created, by the extension of the file.
 FORMATS = (".png", ".jpg", ".jpeg", ".pdf", ".svg", ".tikz", ".tex")
 
@@ -47,17 +49,20 @@ def format_angle(value):
 
 
 class _Canvas:
-    """Draws the elements of a layout.
+    """Draws the elements of a layout, or of some of its columns.
 
     Args:
         pen (netqmpivis.pens.Pen): Pen to draw with.
         layout (netqmpivis.layout.Layout): Positions of the elements.
+        first (int): First column to draw.
+        last (int): Column after the last one to draw.
+        shift (float): Distance to move the drawing down.
     """
 
-    def __init__(self, pen, layout):
-        self.pen, self.layout = pen, layout
+    def __init__(self, pen, layout, first, last, shift=0):
+        self.pen, self.layout, self.first, self.last = pen, layout, first, last
         ranks = sorted(layout.program.circuits)
-        self._y = {(rank, wire): -(row + GAP * ranks.index(rank)) * ROW
+        self._y = {(rank, wire): -(row + GAP * ranks.index(rank)) * ROW - shift
                    for (rank, wire), row in layout.wires.items()}
 
     def y(self, rank, wire):
@@ -259,7 +264,7 @@ class _Canvas:
     def background(self):
         """Draw the band, the name and the wires of each rank."""
         circuits = self.layout.program.circuits
-        end = self.layout.columns
+        end = self.last - self.first
         for rank in sorted(circuits):
             ys = [y for (r, _), y in self._y.items() if r == rank]
             if not ys:
@@ -273,15 +278,11 @@ class _Canvas:
                 name = f"q{wire}" if data else f"comm {wire - circuits[rank].num_qubits}"
                 self.pen.text(-.45, y, name, 8 if data else 6.5, INK if data else MUTED, align="right")
                 self.pen.line([(-.35, y), (end, y)], WIRE, 1 if data else .6, "-" if data else ".", layer=1)
-        self._lent_wires(end)
+        self._lent_wires()
 
-    def _lent_wires(self, end):
-        """Highlight the communication qubits while they hold a qubit of another rank.
-
-        Args:
-            end (float): Horizontal coordinate where the wires finish.
-        """
-        opened = {}
+    def _lent_wires(self):
+        """Highlight the communication qubits while they hold a qubit of another rank."""
+        opened, loans = {}, []
         for event in self.layout.events:
             if event.kind in ("expose", "unexpose"):
                 for rank, op in event.ops.items():
@@ -289,9 +290,13 @@ class _Canvas:
                     if event.kind == "expose" and rank != op.root:
                         opened[key] = event.column + .5
                     elif key in opened:
-                        self.pen.line([(opened.pop(key), self.y(*key)), (event.column + .5, self.y(*key))], EXPOSE, 2, layer=2)
-        for key, start in opened.items():       # never closed
-            self.pen.line([(start, self.y(*key)), (end, self.y(*key))], EXPOSE, 2, layer=2)
+                        loans.append((key, opened.pop(key), event.column + .5))
+        loans += [(key, start, self.layout.columns) for key, start in opened.items()]       # never closed
+        for key, start, end in loans:
+            # A loan can go on from one row to the next
+            start, end = max(start, self.first) - self.first, min(end, self.last) - self.first
+            if start < end:
+                self.pen.line([(start, self.y(*key)), (end, self.y(*key))], EXPOSE, 2, layer=2)
 
     def legend(self, x, y):
         """Explain the measurements and communications that appear in the drawing.
@@ -320,10 +325,12 @@ class _Canvas:
             y -= LINE
 
     def render(self):
-        """Draw the whole program."""
+        """Draw the chosen columns."""
         self.background()
         for event in self.layout.events:
-            x = event.column + .5
+            if not self.first <= event.column < self.last:
+                continue
+            x = event.column - self.first + .5
             if event.kind in ("transfer", "bits"):
                 self.transfer(x, event)
             elif event.kind == "local":
@@ -357,62 +364,82 @@ def _legend(layout):
     ) if kind in kinds]
 
 
-def _compose(program, make_pen):
+def _compose(program, make_pen, columns):
     """Draw a program with a pen: title, errors, circuit and legend.
 
     Args:
         program (netqmpivis.tracer.Program): Program to draw.
         make_pen (Callable): Creates the pen, given the left, right, bottom and top of the page.
+        columns (int): Longest row, or 0 if there is no limit.
 
     Returns:
         netqmpivis.pens.Pen: The pen, after drawing.
+
+    Raises:
+        ValueError: If ``columns`` is negative.
     """
+    if columns < 0:
+        raise ValueError("the number of columns cannot be negative")
     layout = arrange(program)
+    # As few rows as possible. Their lengths differ in one column at most
+    count = max(1, math.ceil(layout.columns / columns)) if columns else 1
+    limits = [math.ceil(i * layout.columns / count) for i in range(count + 1)]
+    spans = list(zip(limits, limits[1:]))
+    length = max(last - first for first, last in spans)
     title = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
     rows = len(layout.wires) + GAP * (len(program.circuits) - 1)
     margin, edge = MARGIN / INCHES, .55         # edge: top of the first band
     top = edge + .73 + LINE * len(layout.problems)
-    bottom = edge - (rows * ROW + .3)           # bottom of the last band
+    height = rows * ROW + .3                    # from the top of the first band to the bottom of the last
+    label = LINE if count > 1 else 0      # space for the columns of each row
+    step = height + label + .3
+    bottom = edge - step * count + .3     # bottom of the last band of the last row
     # The width of the texts is not known, so it is estimated
-    width = max(layout.columns + LEFT + .2, 7.7, .2 * len(title), *(.125 * len(p) for p in layout.problems))
+    width = max(length + LEFT + .2, 7.7, .2 * len(title), *(.125 * len(p) for p in layout.problems))
     pen = make_pen((-LEFT - margin, width - LEFT + margin, bottom - .16 - LINE * len(_legend(layout)), top))
 
-    canvas = _Canvas(pen, layout)
     pen.text(-LEFT, top - .16, title, 12, INK, align="left", valign="top", bold=True)
     for i, problem in enumerate(layout.problems):
         pen.text(-LEFT, top - .61 - LINE * i, "✗ " + problem, 8.5, PROBLEM, align="left", valign="top")
-    canvas.render()
+    for i, (first, last) in enumerate(spans):
+        shift = i * step + label
+        if label:
+            pen.text(-LEFT, edge - shift + .05, f"Columns {first} to {last - 1}", 7.5, MUTED, align="left", valign="bottom")
+        canvas = _Canvas(pen, layout, first, last, shift)
+        canvas.render()
     canvas.legend(-LEFT, bottom - .2)
     return pen
 
 
-def draw_program(program):
+def draw_program(program, columns=COLUMNS):
     """Draw one distributed circuit with matplotlib.
 
     Args:
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
+        columns (int): Longest row. Longer circuits continue below. With 0 there is no limit.
 
     Returns:
         matplotlib.figure.Figure: The drawing.
     """
-    return _compose(program, MatplotlibPen).figure
+    return _compose(program, MatplotlibPen, columns).figure
 
 
-def to_tikz(program, standalone=False):
+def to_tikz(program, standalone=False, columns=COLUMNS):
     """Draw one distributed circuit as TikZ code.
 
     Args:
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
         standalone (bool): Whether to write a complete LaTeX document, which can be compiled
             as it is, instead of only the ``tikzpicture``.
+        columns (int): Longest row, as in :func:`draw_program`.
 
     Returns:
         str: LaTeX code.
     """
-    return _compose(program, lambda box: TikzPen(box, COLORS)).code(standalone)
+    return _compose(program, lambda box: TikzPen(box, COLORS), columns).code(standalone)
 
 
-def save(program, path):
+def save(program, path, columns=COLUMNS):
     """Draw one distributed circuit and save it.
 
     Args:
@@ -420,6 +447,7 @@ def save(program, path):
         path (str | pathlib.Path): File to create. Its extension, one of :data:`FORMATS`, sets
             the format. ``.tikz`` only has the picture, to include it in a document with
             ``\\input``, and ``.tex`` is a complete document.
+        columns (int): Longest row, as in :func:`draw_program`.
 
     Raises:
         ValueError: If the extension is not supported.
@@ -429,13 +457,13 @@ def save(program, path):
     if suffix not in FORMATS:
         raise ValueError(f"unknown format '{path.suffix}' in {path.name}. Use one of: {', '.join(FORMATS)}")
     if suffix in (".tikz", ".tex"):
-        path.write_text(to_tikz(program, standalone=suffix == ".tex"), encoding="utf-8", newline="\n")
+        path.write_text(to_tikz(program, suffix == ".tex", columns), encoding="utf-8", newline="\n")
         return
     options = {"pil_kwargs": {"quality": 95}} if suffix in (".jpg", ".jpeg") else {}
-    draw_program(program).savefig(path, dpi=150, bbox_inches="tight", pad_inches=.05, **options)
+    draw_program(program, columns).savefig(path, dpi=150, bbox_inches="tight", pad_inches=.05, **options)
 
 
-def draw(program, size, output=None, args=()):
+def draw(program, size, output=None, args=(), columns=COLUMNS):
     """Trace a netQMPI program and draw its circuits.
 
     Args:
@@ -444,6 +472,7 @@ def draw(program, size, output=None, args=()):
         output (str | pathlib.Path | None): File to create, as in :func:`save`. If there are
             several circuits, a number is added to each name. If it is ``None``, nothing is saved.
         args (Sequence[str]): Arguments for the program.
+        columns (int): Longest row, as in :func:`draw_program`.
 
     Returns:
         list[matplotlib.figure.Figure]: One drawing per distributed circuit.
@@ -451,8 +480,8 @@ def draw(program, size, output=None, args=()):
     programs = trace(program, size, args)
     if output is not None:
         for item, path in zip(programs, output_paths(output, len(programs))):
-            save(item, path)
-    return [draw_program(item) for item in programs]
+            save(item, path, columns)
+    return [draw_program(item, columns) for item in programs]
 
 
 def output_paths(output, count):

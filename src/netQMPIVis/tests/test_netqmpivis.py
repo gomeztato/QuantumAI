@@ -3,12 +3,13 @@ import re
 from pathlib import Path
 
 import pytest
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.patches import FancyBboxPatch, Rectangle
 
 import netqmpivis
-from netqmpi.sdk.operations import ClassicalControlledGate, Gate, Operation
+from netqmpi.sdk.operations import ClassicalControlledGate, Gate, Measure, Operation
 from netqmpivis.cli import main as cli
-from netqmpivis.drawing import format_angle
+from netqmpivis.drawing import LEFT, format_angle
 from netqmpivis.layout import arrange
 from netqmpivis.pens import TikzPen
 from netqmpivis.tracer import TraceError, trace
@@ -371,3 +372,71 @@ def test_command_line(tmp_path, script, code):
     output = tmp_path / "drawing.svg"
     assert cli(["-n", "2", "-o", str(output), str(EXAMPLES / script)]) == code
     assert output.exists() == (code < 2)
+
+
+@pytest.mark.parametrize("columns", [1, 7, 20, 0, 1000])
+def test_long_circuits_are_split(columns):
+    """Every row is short enough, rows do not overlap and nothing is lost.
+
+    Args:
+        columns (int): Longest row.
+    """
+    (program,) = trace(EXAMPLES / "qft.py", 3)
+    layout = arrange(program)
+    limit = columns or layout.columns
+    rows = -(-layout.columns // limit)
+    figure = netqmpivis.draw_program(program, columns)
+    renderer = FigureCanvasAgg(figure).get_renderer()       # to measure the texts without drawing them
+    ax = figure.axes[0]
+
+    bands = [p for p in ax.patches if type(p) is Rectangle and p.get_zorder() == 0]
+    assert len(bands) == 3 * rows
+    lengths = sorted({b.get_width() for b in bands})
+    assert lengths[-1] - lengths[0] < 1 + 1e-9      # one column of difference at most
+    assert all(b.get_width() <= limit + LEFT + .2 + 1e-9 for b in bands)
+    edges = sorted((b.get_y(), b.get_y() + b.get_height()) for b in bands)
+    assert all(top < bottom for (_, top), (bottom, _) in zip(edges, edges[1:]))
+
+    texts = [t.get_text() for t in ax.texts]
+    operations = [op for circuit in program.circuits.values() for op in circuit.ops.flatten()]
+    assert texts.count("H") == sum(getattr(op, "name", "") == "H" for op in operations)
+    assert texts.count("M") == sum(isinstance(op, Measure) for op in operations)
+    assert sum(t.startswith("expose ") for t in texts) == sum(e.kind == "expose" for e in layout.events)
+    for text in ax.texts:
+        box = text.get_window_extent(renderer)
+        assert figure.bbox.x0 <= box.x0 and figure.bbox.y0 <= box.y0 and box.y1 <= figure.bbox.y1
+
+
+def test_loan_continues_in_next_row():
+    """A loan that is not over when a row ends is drawn in both rows."""
+    def body(comm, c):
+        """Lend a qubit during 4 columns.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        control = comm.expose(c, 0, [1], root=0)
+        if comm.rank == 1:
+            c.cx(control, 0).cx(control, 0)
+        comm.unexpose(c, [1], root=0)
+
+    def loans(columns):
+        """Measure the highlighted parts of the communication qubit.
+
+        Args:
+            columns (int): Longest row.
+
+        Returns:
+            list[tuple[float, float]]: Ends of each part.
+        """
+        figure = netqmpivis.draw_program(layout_of(body).program, columns)
+        return [tuple(line.get_xdata()) for line in figure.axes[0].lines if line.get_zorder() == 2]
+
+    assert loans(0) == [(.5, 3.5)]
+    assert loans(2) == [(.5, 2), (0, 1.5)]
+
+
+def test_negative_columns():
+    """A negative length is an error, also in the command line."""
+    assert cli(["-n", "2", "-c", "-1", str(EXAMPLES / "teleport.py")]) == 2

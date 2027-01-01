@@ -33,6 +33,7 @@ It creates `ghz.png` in the current folder.
 | `-n`, `--ranks` | Number of ranks | Required |
 | `-o`, `--output` | File to create. Its extension sets the [format](#formats) | `<program>.png` |
 | `-f`, `--format` | One or more formats, separated by commas, instead of the extension | |
+| `-c`, `--columns` | Longest row, in columns. Longer circuits [continue below](#long-circuits); 0 is no limit | 20 |
 | `--log-level` | `debug`, `info`, `warning` or `error` | `info` |
 
 Anything after the name of the program is passed to it as arguments. If the program creates
@@ -102,6 +103,18 @@ lends a qubit to ranks 1 and 2. To get them as a list, use `--log-level debug`.
 Only the communication qubits that the program can use are shown, not those that netQMPI
 uses internally to send a qubit.
 
+## Long circuits
+
+Circuits with more than 20 columns are split into rows of similar length, one below the other. All the
+ranks are repeated in each row, and a loan that goes on in the next one is drawn up to the
+edge. Use `--columns` to choose the maximum length, for example to fit the width of a page:
+
+```bash
+netqmpivis -n 3 --columns 15 examples/qft.py
+```
+
+![Quantum Fourier transform in several rows](images/qft.png)
+
 ## Finding errors
 
 Programs with communication errors are also drawn, with the errors in red. It detects a
@@ -141,8 +154,6 @@ reported as an error.
   circuits created until then are drawn, with a warning.
 - Programs that need `comm.mpi`, such as the [GHZ example](../GHZExample/README.md) of this
   project, are not supported, because it is not part of netQMPI.
-- Long circuits are drawn in a single row, so the image can be very wide. Vector
-  formats are better in that case.
 
 ## Tests
 
