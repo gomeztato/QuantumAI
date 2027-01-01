@@ -29,3 +29,12 @@ src/quantumai/   Código fuente del paquete
 tests/           Tests
 pyproject.toml   Metadatos, dependencias y configuración
 ```
+
+## Licencia
+
+Copyright © 2027 CESGA
+
+Licensed under the EUPL
+
+Este proyecto se distribuye bajo la Licencia Pública de la Unión Europea
+(EUPL), versión 1.2. Consulta el texto completo en [LICENSE](LICENSE).
