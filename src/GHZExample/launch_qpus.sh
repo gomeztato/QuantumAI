@@ -1,13 +1,14 @@
 #!/bin/bash -l
-# Launches 4 virtual QPUs of 4 qubits, each on its own node, and waits until they are ready.
-# Usage: ./launch_qpus.sh [FAMILY] [SIMULATOR]     Release them with: scancel JOB_ID
+# Launches 4 virtual QPUs, each on its own node, and waits until they are ready.
+# Usage: ./launch_qpus.sh [FAMILY] [SIMULATOR] [QPU_FILE]     Release them with: scancel JOB_ID
+# QPU_FILE sets the qubits of each QPU (by default vqpu_4q.json, with 4). It must be an absolute path.
 here="$(cd "$(dirname "$0")" && pwd)"; cd "$here" && mkdir -p logs || exit 1
 source "$here/activate.sh" >/dev/null 2>&1
-family="${1:-ghz4}"; simulator="${2:-Munich}"
+family="${1:-ghz4}"; simulator="${2:-Munich}"; backend="${3:-$here/vqpu_4q.json}"
 reg="$STORE/.cunqa/qpus/$family"        # CUNQA registers each running QPU here
 if compgen -G "$reg/*.json" >/dev/null; then echo "There are already QPUs in family $family"; exit 1; fi
 
-job=$(sbatch --parsable vqpus.sbatch "$family" "$simulator" "$here/vqpu_4q.json") || exit 1
+job=$(sbatch --parsable vqpus.sbatch "$family" "$simulator" "$backend") || exit 1
 echo "$job" > "logs/$family.job"
 echo "Job $job submitted (nodes that are powered down take a few minutes to start)"
 for _ in $(seq 1 360); do

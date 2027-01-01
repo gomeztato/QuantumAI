@@ -1,0 +1,865 @@
+diff --git a/netqmpi/runtime/adapters/cunqa/cunqa_circuit.py b/netqmpi/runtime/adapters/cunqa/cunqa_circuit.py
+index 0ba3dad..f3c4fd5 100644
+--- a/netqmpi/runtime/adapters/cunqa/cunqa_circuit.py
++++ b/netqmpi/runtime/adapters/cunqa/cunqa_circuit.py
+@@ -34,7 +34,7 @@ from netqmpi.sdk.operations import (
+     Measure, Reset, Barrier,
+     OperationContainer,
+     CollectiveOperation,
+-    QSend, QRecv, QScatter, QGather, Expose, Unexpose,
++    QSend, QRecv, SendBits, RecvBits, QScatter, QGather, Expose, Unexpose,
+ )
+ from netqmpi.runtime.adapters.cunqa.cunqa_communicator import CunqaCommunicator
+ 
+@@ -258,7 +258,7 @@ class CunqaCircuitAdapter(Circuit):
+         """
+         self._cunqa_circuit.cif(op.cbits)
+         for target in op.targets:
+-            self._translate_gate(target)
++            self.translate(target)
+         self._cunqa_circuit.endcif()
+ 
+     def _translate_measure(self, op: Measure):
+@@ -338,6 +338,29 @@ class CunqaCircuitAdapter(Circuit):
+             tag=op.tag,
+         )
+ 
++    def _translate_send_bits(self, op: SendBits):
++        """
++        Translate the sending of classical bits into CUNQA instructions.
++
++        One instruction per bit: a ``recv`` of several bits that finds only
++        some of them available would start over and lose those it had read.
++
++        Args:
++            op: Operation to translate.
++        """
++        for cbit in op.cbits:
++            self._cunqa_circuit.send(cbit, f"rank_{op.dest_rank}")
++
++    def _translate_recv_bits(self, op: RecvBits):
++        """
++        Translate the reception of classical bits into CUNQA instructions.
++
++        Args:
++            op: Operation to translate.
++        """
++        for cbit in op.cbits:
++            self._cunqa_circuit.recv(cbit, f"rank_{op.src_rank}")
++
+     def _translate_qscatter(self, op: QScatter):
+         """
+         Translate a quantum scatter operation into CUNQA instructions.
+@@ -416,6 +439,8 @@ class CunqaCircuitAdapter(Circuit):
+             OperationContainer:      self._translate_operation_container,
+             QSend:                   self._translate_qsend,
+             QRecv:                   self._translate_qrecv,
++            SendBits:                self._translate_send_bits,
++            RecvBits:                self._translate_recv_bits,
+             QScatter:                self._translate_qscatter,
+             QGather:                 self._translate_qgather,
+             Expose:                  self._translate_expose,
+@@ -603,6 +628,74 @@ def check_transfers(adapters: Dict[int, CunqaCircuitAdapter]) -> None:
+             + listing)
+ 
+ 
++def check_classical_order(adapters: Dict[int, CunqaCircuitAdapter]) -> None:
++    """
++    Check that both ends of every pair of ranks exchange bits in the same order.
++
++    CUNQA keeps one queue of bits per ordered pair of ranks, with no tags,
++    and the corrections of ``qsend``, ``expose`` and ``unexpose`` travel in
++    the same queue as the bits of the user. If the two ranks disagreed on
++    the order, each would silently read the bits meant for the other call.
++
++    Args:
++        adapters: Circuit adapter of every rank, keyed by rank.
++
++    Raises:
++        RuntimeError: If bits are sent and not received, or the opposite, or
++            if the two ranks make their calls in a different order.
++    """
++    Pair = Tuple[int, int]
++    sent: Dict[Pair, List[Tuple[str, Any, int]]] = {}
++    received: Dict[Pair, List[Tuple[str, Any, int]]] = {}
++    for rank, adapter in adapters.items():
++        for op in adapter.ops.flatten():
++            if isinstance(op, SendBits):
++                sent.setdefault((rank, op.dest_rank), []).append(("bits", op.tag, len(op.cbits)))
++            elif isinstance(op, RecvBits):
++                received.setdefault((op.src_rank, rank), []).append(("bits", op.tag, len(op.cbits)))
++            elif isinstance(op, QSend):
++                sent.setdefault((rank, op.dest_rank), []).append(("a qubit", op.tag, 2))
++            elif isinstance(op, QRecv):
++                received.setdefault((op.src_rank, rank), []).append(("a qubit", op.tag, 2))
++            elif isinstance(op, (Expose, Unexpose)):
++                # The bit goes from the root in an expose, and back to it in an unexpose
++                name = "expose" if isinstance(op, Expose) else "unexpose"
++                for receiver in op.ranks[1:]:
++                    if rank not in (op.root, receiver):
++                        continue
++                    pair = (op.root, receiver) if name == "expose" else (receiver, op.root)
++                    side = sent if rank == pair[0] else received
++                    side.setdefault(pair, []).append((name, op.tag, 1))
++
++    problems: List[str] = []
++    for pair in sorted(set(sent) | set(received)):
++        source, dest = pair
++        gives, takes = sent.get(pair, []), received.get(pair, [])
++        # Without bits of the user, the other checks already cover everything
++        if gives == takes or not any(kind == "bits" for kind, _, _ in gives + takes):
++            continue
++        n_sent, n_received = (sum(k == "bits" for k, _, _ in side) for side in (gives, takes))
++        if n_sent != n_received:
++            problems.append(
++                f"rank {source} calls send_bits {n_sent} time(s) towards rank {dest}, "
++                f"which calls recv_bits {n_received} time(s) from it")
++            continue
++        for position, (give, take) in enumerate(zip(gives, takes), start=1):
++            if give == take:
++                continue
++            if give[0] == take[0] == "bits":
++                problems.append(
++                    f"rank {source} sends {give[2]} bit(s) to rank {dest}, which expects {take[2]}")
++            else:
++                problems.append(
++                    f"ranks {source} and {dest} do not communicate in the same order: in their "
++                    f"exchange number {position}, rank {source} uses {give[0]} and rank {dest} {take[0]}")
++            break
++    if problems:
++        raise RuntimeError(
++            "The classical bits exchanged by the ranks do not match:\n  - " + "\n  - ".join(problems))
++
++
+ def _rank_list(ranks: List[int]) -> str:
+     """
+     Spell a list of ranks the way a sentence would.
+@@ -717,6 +810,7 @@ def translate_group(adapters: Dict[int, CunqaCircuitAdapter]) -> List[CunqaCircu
+             equivalent of a deadlock.
+     """
+     check_transfers(adapters)
++    check_classical_order(adapters)
+ 
+     ranks = sorted(adapters)
+     streams = {r: list(adapters[r].ops.flatten()) for r in ranks}
+diff --git a/netqmpi/sdk/circuit.py b/netqmpi/sdk/circuit.py
+index d907a94..4165c8d 100644
+--- a/netqmpi/sdk/circuit.py
++++ b/netqmpi/sdk/circuit.py
+@@ -22,13 +22,71 @@ from netqmpi.sdk.operations import (
+     Gate, ControlledGate, ClassicalControlledGate,
+     Measure, Reset, Barrier,
+     OperationContainer,
+-    QSend, QRecv, QScatter, QGather, Expose, Unexpose,
++    QSend, QRecv, SendBits, RecvBits, QScatter, QGather, Expose, Unexpose,
+ )
+ from netqmpi.sdk.resources import IndexPool
+ 
+ if TYPE_CHECKING:
+     from netqmpi.sdk import QMPICommunicator
+ 
++class ConditionalGates:
++    """
++    Gates applied only if some classical bits are 1.
++
++    Returned by :meth:`Circuit.c_if`. It offers most of the gates
++    of the circuit; calling one records it under the condition and returns the
++    circuit, so that the next gate of a chain is unconditional::
++
++        circuit.c_if([0]).x(1)
++    """
++
++    #: Gates that can be conditioned, as named in :class:`Circuit`.
++    GATES = ("h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz",
++             "cx", "cz", "ccx", "mcz")
++
++    def __init__(self, circuit: Circuit, cbits: List[int]) -> None:
++        """
++        Args:
++            circuit: Circuit that will hold the gates.
++            cbits: Classical bits of the condition.
++        """
++        self._circuit = circuit
++        self._cbits = cbits
++
++    def __getattr__(self, name: str) -> Any:
++        """
++        Return the conditional version of a gate of the circuit.
++
++        Args:
++            name: Name of the gate.
++
++        Returns:
++            A callable with the parameters of the gate.
++
++        Raises:
++            AttributeError: If the gate cannot be conditioned.
++        """
++        if name not in self.GATES:
++            raise AttributeError(
++                f"'{name}' cannot be applied under a classical condition. "
++                f"Available gates: {', '.join(self.GATES)}.")
++
++        def conditional(*args: Any, **kwargs: Any) -> Circuit:
++            """
++            Record the gate under the condition.
++
++            Args:
++                *args: Positional arguments of the gate.
++                **kwargs: Keyword arguments of the gate.
++
++            Returns:
++                The circuit.
++            """
++            return self._circuit._add_conditional(self._cbits, name, *args, **kwargs)
++
++        return conditional
++
++
+ class Circuit(ABC):
+     """
+     Abstract base class representing a quantum circuit.
+@@ -81,6 +139,8 @@ class Circuit(ABC):
+         # Per-group counters feeding the tags that let every rank pair its
+         # own record with the ones traced by the other participants.
+         self._collective_counters: Dict[Tuple[Any, ...], int] = {}
++        # Classical bits that hold a value: measured or received so far.
++        self._written_cbits: set = set()
+ 
+     # ------------------------------------------------------------------
+     # Properties
+@@ -295,6 +355,33 @@ class Circuit(ABC):
+             NotImplementedError: Always, because this operation is not yet supported.
+         """
+ 
++    def _translate_send_bits(self, op: SendBits):
++        """
++        Translate the sending of classical bits into backend instructions.
++
++        Not abstract, so that backends without classical communication
++        need no change: they refuse the operation with a clear message.
++
++        Args:
++            op: Operation to translate.
++
++        Raises:
++            NotImplementedError: If the backend does not support it.
++        """
++        raise NotImplementedError("This backend cannot send classical bits between ranks.")
++
++    def _translate_recv_bits(self, op: RecvBits):
++        """
++        Translate the reception of classical bits into backend instructions.
++
++        Args:
++            op: Operation to translate.
++
++        Raises:
++            NotImplementedError: If the backend does not support it.
++        """
++        raise NotImplementedError("This backend cannot receive classical bits from other ranks.")
++
+     # Dispatch table: maps each Operation type to its translation method.
+     # ClassicalControlledGate and ControlledGate must appear before Gate
+     # because both are subclasses of Operation but not of Gate.
+@@ -321,6 +408,8 @@ class Circuit(ABC):
+             OperationContainer:      self._translate_operation_container,
+             QSend:                   self._translate_qsend,
+             QRecv:                   self._translate_qrecv,
++            SendBits:                self._translate_send_bits,
++            RecvBits:                self._translate_recv_bits,
+             QScatter:                self._translate_qscatter,
+             QGather:                 self._translate_qgather,
+             Expose:                  self._translate_expose,
+@@ -435,9 +524,142 @@ class Circuit(ABC):
+         Returns:
+             The current circuit instance.
+         """
++        if isinstance(op, Measure):
++            self._written_cbits.add(op.cbit)
++        elif isinstance(op, RecvBits):
++            self._written_cbits.update(op.cbits)
+         self._ops.add(op)
+         return self
+ 
++    def _add_conditional(self, cbits: List[int], gate: str, *args: Any, **kwargs: Any) -> Circuit:
++        """
++        Append a gate that depends on classical bits.
++
++        The gate is built by its own method, on a container set apart, so
++        its arguments are checked exactly as those of a regular gate.
++
++        Args:
++            cbits: Classical bits that must be 1.
++            gate: Name of the method of the gate.
++            *args: Positional arguments of the gate.
++            **kwargs: Keyword arguments of the gate.
++
++        Returns:
++            The current circuit instance.
++        """
++        main, self._ops = self._ops, OperationContainer()
++        try:
++            getattr(self, gate)(*args, **kwargs)
++            gates = self._ops.children
++        finally:
++            self._ops = main
++        return self._add(ClassicalControlledGate(cbits, gates))
++
++    def _check_written(self, cbits: List[int]) -> None:
++        """
++        Validate classical bits that are about to be read.
++
++        Args:
++            cbits: Classical bit indices.
++
++        Raises:
++            ValueError: If the list is empty or repeats a bit, or if a bit
++                has not been measured or received yet.
++            IndexError: If an index is out of range.
++        """
++        self._check_cbits(cbits)
++        empty = [c for c in cbits if c not in self._written_cbits]
++        if empty:
++            raise ValueError(
++                f"Classical bits {empty} have no value yet: measure them or "
++                f"receive them before.")
++
++    def _check_cbits(self, cbits: List[int]) -> None:
++        """
++        Validate a list of classical bits.
++
++        Args:
++            cbits: Classical bit indices.
++
++        Raises:
++            ValueError: If the list is empty or repeats a bit.
++            IndexError: If an index is out of range.
++        """
++        if not isinstance(cbits, list) or not cbits:
++            raise ValueError("cbits must be a non-empty list of integers.")
++        if len(set(cbits)) != len(cbits):
++            raise ValueError(f"cbits must not repeat bits, got {cbits}.")
++        for cbit in cbits:
++            self._check_cbit(cbit)
++
++    # ------------------------------------------------------------------
++    # Fluent API — classical bits while the circuit runs
++    # ------------------------------------------------------------------
++
++    def c_if(self, cbits: List[int]) -> ConditionalGates:
++        """
++        Apply the next gate only if all the given classical bits are 1.
++
++        Example::
++
++            circuit.measure(0, 0)
++            circuit.c_if([0]).x(1)
++
++        Args:
++            cbits: Classical bits of the condition, already measured or received.
++
++        Returns:
++            An object with the gates that can be conditioned.
++        """
++        self._check_written(cbits)
++        return ConditionalGates(self, list(cbits))
++
++    def send_bits(self, cbits: List[int], dest_rank: int) -> Circuit:
++        """
++        Send classical bits to another rank while the circuit runs.
++
++        The destination must call :meth:`recv_bits`, and both ranks must
++        make all the communications between them in the same order.
++
++        Args:
++            cbits: Classical bits to send, already measured or received.
++            dest_rank: Destination rank.
++
++        Returns:
++            The current circuit instance.
++
++        Raises:
++            ValueError: If the destination is this same rank.
++        """
++        self._check_written(cbits)
++        rank = self._comm.rank
++        if dest_rank == rank:
++            raise ValueError(f"rank {rank} cannot send classical bits to itself.")
++        return self._add(SendBits(cbits, dest_rank, self._next_tag("bits", (rank, dest_rank))))
++
++    def recv_bits(self, cbits: List[int], src_rank: int) -> Circuit:
++        """
++        Receive classical bits from another rank while the circuit runs.
++
++        Received bits are meant for :meth:`c_if`. Depending on the backend,
++        they may not appear in the results, where the sender reports them.
++
++        Args:
++            cbits: Classical bits that will hold the values.
++            src_rank: Source rank.
++
++        Returns:
++            The current circuit instance.
++
++        Raises:
++            ValueError: If the source is this same rank.
++        """
++        self._check_cbits(cbits)
++        rank = self._comm.rank
++        if src_rank == rank:
++            raise ValueError(f"rank {rank} cannot receive classical bits from itself.")
++        return self._add(RecvBits(cbits, src_rank, self._next_tag("bits", (src_rank, rank))))
++
+     # ------------------------------------------------------------------
+     # Fluent gate API — single-qubit gates
+     # ------------------------------------------------------------------
+@@ -748,6 +970,30 @@ class Circuit(ABC):
+     # Fluent API — non-unitary operations
+     # ------------------------------------------------------------------
+ 
++    def mcz(self, qubits: List[int]) -> Circuit:
++        """
++        Apply a Z gate controlled by any number of qubits.
++
++        All the qubits play the same role: the state changes sign if all of
++        them are 1. With one qubit it is a Z gate, and with two a CZ gate.
++
++        Args:
++            qubits: Qubits involved, data or communication, without repetitions.
++
++        Returns:
++            The current circuit instance.
++
++        Raises:
++            ValueError: If the list is empty or repeats a qubit.
++        """
++        qubits = list(qubits)
++        if not qubits or len(set(qubits)) != len(qubits):
++            raise ValueError(f"mcz needs one or more different qubits, got {qubits}.")
++        for qubit in qubits:
++            self._check_qubit(qubit)
++        gate = Gate('Z', [qubits[-1]])
++        return self._add(ControlledGate(qubits[:-1], [gate]) if len(qubits) > 1 else gate)
++
+     def measure(self, qubit: int, cbit: int) -> Circuit:
+         """
+         Measure a qubit into a classical bit.
+diff --git a/netqmpi/sdk/communicator.py b/netqmpi/sdk/communicator.py
+index a33f8c4..5c9f374 100644
+--- a/netqmpi/sdk/communicator.py
++++ b/netqmpi/sdk/communicator.py
+@@ -135,6 +135,28 @@ class QMPICommunicator(ABC):
+         """
+         circuit.qrecv(qubits, src_rank)
+ 
++    def send_bits(self, circuit: Circuit, cbits: List[int], dest_rank: int) -> None:
++        """
++        Send classical bits to another rank while the circuit runs.
++
++        Args:
++            circuit: Circuit holding the bits.
++            cbits: Local classical bits to send, already measured or received.
++            dest_rank: Destination rank.
++        """
++        circuit.send_bits(cbits, dest_rank)
++
++    def recv_bits(self, circuit: Circuit, cbits: List[int], src_rank: int) -> None:
++        """
++        Receive classical bits from another rank while the circuit runs.
++
++        Args:
++            circuit: Circuit receiving the bits.
++            cbits: Local classical bits that will hold the values.
++            src_rank: Source rank.
++        """
++        circuit.recv_bits(cbits, src_rank)
++
+     def qscatter(self, circuit: Circuit, qubits: List[int], root: int) -> List[int]:
+         """
+         Scatter the qubits of the root among the other ranks.
+diff --git a/netqmpi/sdk/operations/__init__.py b/netqmpi/sdk/operations/__init__.py
+index ca4c1a4..3435a56 100644
+--- a/netqmpi/sdk/operations/__init__.py
++++ b/netqmpi/sdk/operations/__init__.py
+@@ -11,7 +11,7 @@ from netqmpi.sdk.operations.non_unitary import Measure, Reset, Barrier
+ from netqmpi.sdk.operations.container import OperationContainer
+ from netqmpi.sdk.operations.qmpi import (
+     CollectiveOperation, RootedTransfer,
+-    QSend, QRecv, QScatter, QGather, Expose, Unexpose,
++    QSend, QRecv, SendBits, RecvBits, QScatter, QGather, Expose, Unexpose,
+ )
+ 
+ __all__ = [
+@@ -27,6 +27,8 @@ __all__ = [
+     "OperationContainer",
+     "QSend",
+     "QRecv",
++    "SendBits",
++    "RecvBits",
+     "QScatter",
+     "QGather",
+     "Expose",
+diff --git a/netqmpi/sdk/operations/gate.py b/netqmpi/sdk/operations/gate.py
+index c5b84e3..035df9b 100644
+--- a/netqmpi/sdk/operations/gate.py
++++ b/netqmpi/sdk/operations/gate.py
+@@ -161,11 +161,13 @@ class ClassicalControlledGate(Operation):
+         """
+         Args:
+             cbits:   Classical bit indices acting as conditions.
+-            targets: :class:`Gate` instances to apply when all cbits are 1.
++            targets: :class:`Gate` or :class:`ControlledGate` instances to apply
++                when all cbits are 1.
+ 
+         Raises:
+             ValueError: If *cbits* or *targets* are empty.
+-            TypeError:  If any element of *targets* is not a :class:`Gate`.
++            TypeError:  If any element of *targets* is not a :class:`Gate`
++                or a :class:`ControlledGate`.
+         """
+         if not isinstance(cbits, list) or not cbits:
+             raise ValueError("cbits must be a non-empty list of integers.")
+@@ -173,8 +175,8 @@ class ClassicalControlledGate(Operation):
+             raise TypeError("Every element in cbits must be an integer.")
+         if not isinstance(targets, list) or not targets:
+             raise ValueError("targets must be a non-empty list of Gate instances.")
+-        if not all(isinstance(t, Gate) for t in targets):
+-            raise TypeError("Every element in targets must be a Gate instance.")
++        if not all(isinstance(t, (Gate, ControlledGate)) for t in targets):
++            raise TypeError("Every element in targets must be a Gate or ControlledGate instance.")
+ 
+         target_qubits = [q for gate in targets for q in gate.qubits]
+         super().__init__(target_qubits)
+diff --git a/netqmpi/sdk/operations/qmpi.py b/netqmpi/sdk/operations/qmpi.py
+index 2bec6dd..3ee43e8 100644
+--- a/netqmpi/sdk/operations/qmpi.py
++++ b/netqmpi/sdk/operations/qmpi.py
+@@ -9,11 +9,13 @@ All classes inherit from :class:`~netqmpi.sdk.operations.Operation`,
+ so they flow through :class:`~netqmpi.sdk.operations.OperationContainer`
+ and ``flatten()`` exactly like any gate or measurement.
+ 
+-Three families of primitives live here:
++Four families of primitives live here:
+ 
+ - *Point-to-point* operations (:class:`QSend`, :class:`QRecv`), which
+   every rank can translate on its own because the backend emits an
+   independent instruction block on each side.
++- *Classical transfers* (:class:`SendBits`, :class:`RecvBits`), which move
++  measurement outcomes between ranks while the circuit runs.
+ - *Rooted transfers* (:class:`RootedTransfer` subclasses such as
+   :class:`QScatter` and :class:`QGather`), which every rank must call but
+   which expand, on each of them, into the point-to-point transfers above.
+@@ -270,6 +272,126 @@ class QRecv(Operation):
+         return hash(("QRecv", tuple(self._qubits), self._src_rank, self._tag))
+ 
+ 
++class SendBits(Operation):
++    """
++    Send classical bits to a remote rank while the circuit runs.
++
++    The bits are copied, not consumed: the sender keeps its own.
++
++    Attributes:
++        cbits     (List[int]): Local classical bits to send.
++        dest_rank (int):       Destination rank.
++        tag       (str):       Identifier shared with the matching :class:`RecvBits`.
++    """
++
++    def __init__(self, cbits: List[int], dest_rank: int, tag: Optional[str] = None) -> None:
++        """
++        Args:
++            cbits:     Local classical bits to send.
++            dest_rank: Rank of the receiving process.
++            tag:       Identifier shared with the matching :class:`RecvBits`.
++
++        Raises:
++            ValueError: If *cbits* is empty or *dest_rank* is negative.
++        """
++        if not cbits:
++            raise ValueError("cbits must be a non-empty list.")
++        if dest_rank < 0:
++            raise ValueError("dest_rank must be a non-negative integer.")
++        super().__init__([])
++        self._cbits = list(cbits)
++        self._dest_rank = dest_rank
++        self._tag = tag
++
++    @property
++    def cbits(self) -> List[int]:
++        """Local classical bits to send."""
++        return list(self._cbits)
++
++    @property
++    def dest_rank(self) -> int:
++        """Destination rank."""
++        return self._dest_rank
++
++    @property
++    def tag(self) -> Optional[str]:
++        """Identifier shared with the matching :class:`RecvBits`."""
++        return self._tag
++
++    def __repr__(self) -> str:
++        return f"SendBits(cbits={self._cbits}, dest_rank={self._dest_rank}, tag={self._tag})"
++
++    def __eq__(self, other: object) -> bool:
++        return (
++            isinstance(other, SendBits)
++            and self._cbits == other._cbits
++            and self._dest_rank == other._dest_rank
++            and self._tag == other._tag
++        )
++
++    def __hash__(self) -> int:
++        return hash(("SendBits", tuple(self._cbits), self._dest_rank, self._tag))
++
++
++class RecvBits(Operation):
++    """
++    Receive classical bits from a remote rank while the circuit runs.
++
++    Attributes:
++        cbits    (List[int]): Local classical bits that will hold the values.
++        src_rank (int):       Source rank.
++        tag      (str):       Identifier shared with the matching :class:`SendBits`.
++    """
++
++    def __init__(self, cbits: List[int], src_rank: int, tag: Optional[str] = None) -> None:
++        """
++        Args:
++            cbits:    Local classical bits that will hold the values.
++            src_rank: Rank of the sending process.
++            tag:      Identifier shared with the matching :class:`SendBits`.
++
++        Raises:
++            ValueError: If *cbits* is empty or *src_rank* is negative.
++        """
++        if not cbits:
++            raise ValueError("cbits must be a non-empty list.")
++        if src_rank < 0:
++            raise ValueError("src_rank must be a non-negative integer.")
++        super().__init__([])
++        self._cbits = list(cbits)
++        self._src_rank = src_rank
++        self._tag = tag
++
++    @property
++    def cbits(self) -> List[int]:
++        """Local classical bits that will hold the values."""
++        return list(self._cbits)
++
++    @property
++    def src_rank(self) -> int:
++        """Source rank."""
++        return self._src_rank
++
++    @property
++    def tag(self) -> Optional[str]:
++        """Identifier shared with the matching :class:`SendBits`."""
++        return self._tag
++
++    def __repr__(self) -> str:
++        return f"RecvBits(cbits={self._cbits}, src_rank={self._src_rank}, tag={self._tag})"
++
++    def __eq__(self, other: object) -> bool:
++        return (
++            isinstance(other, RecvBits)
++            and self._cbits == other._cbits
++            and self._src_rank == other._src_rank
++            and self._tag == other._tag
++        )
++
++    def __hash__(self) -> int:
++        return hash(("RecvBits", tuple(self._cbits), self._src_rank, self._tag))
++
++
+ class RootedTransfer(OperationContainer):
+     """
+     Base class for the rooted collectives built out of teledata.
+diff --git a/test/test_classical_bits.py b/test/test_classical_bits.py
+new file mode 100644
+index 0000000..450588e
+--- /dev/null
++++ b/test/test_classical_bits.py
+@@ -0,0 +1,180 @@
++"""
++Classical bits exchanged between ranks, and gates conditioned on them.
++
++The first part checks what the SDK records and needs no backend. The second
++checks the translation to CUNQA, and is skipped where it is not installed.
++Nothing is executed.
++"""
++from __future__ import annotations
++
++import pytest
++
++from netqmpi.sdk.operations import (
++    ClassicalControlledGate, ControlledGate, Gate, RecvBits, SendBits,
++)
++
++
++def measured(make_circuit, bits=2, **kwargs):
++    """Return a circuit whose classical bits have all been measured."""
++    circuit = make_circuit(num_qubits=bits, num_clbits=bits, **{"rank": 0, "size": 2, **kwargs})
++    return circuit.measure_all()
++
++
++# ----------------------------------------------------------------------
++# What the SDK records
++# ----------------------------------------------------------------------
++
++def test_both_ranks_derive_the_same_tags(make_circuit):
++    """Each send pairs up with a receive without any communication."""
++    sender = measured(make_circuit)
++    assert sender.send_bits([0], 1).send_bits([1, 0], 1) is sender
++    receiver = make_circuit(num_qubits=1, num_clbits=2, rank=1, size=2)
++    receiver.recv_bits([1], 0).recv_bits([0, 1], 0)
++
++    sends = [op for op in sender if isinstance(op, SendBits)]
++    recvs = [op for op in receiver if isinstance(op, RecvBits)]
++    assert [op.tag for op in sends] == [op.tag for op in recvs]
++    assert len({op.tag for op in sends}) == 2
++    assert [op.cbits for op in sends] == [[0], [1, 0]]
++
++
++def test_a_condition_covers_only_the_next_gate(make_circuit):
++    """The gate that follows in the chain is unconditional."""
++    circuit = measured(make_circuit)
++    circuit.c_if([0, 1]).rx(0.5, 1).x(0)
++    conditional, gate = list(circuit)[-2:]
++    assert conditional == ClassicalControlledGate([0, 1], [Gate("RX", [1], [0.5])])
++    assert gate == Gate("X", [0])
++
++
++def test_mcz_with_any_number_of_qubits(make_circuit):
++    """One qubit gives a Z gate, and more give a controlled one, also under a condition."""
++    circuit = measured(make_circuit, bits=3)
++    circuit.mcz([1]).mcz([0, 1, 2]).c_if([0]).mcz([2, 0])
++    assert list(circuit)[-3:] == [
++        Gate("Z", [1]), ControlledGate([0, 1], [Gate("Z", [2])]),
++        ClassicalControlledGate([0], [ControlledGate([2], [Gate("Z", [0])])])]
++
++
++def test_received_bits_can_be_used_and_forwarded(make_circuit):
++    """A received bit has a value, just like a measured one."""
++    circuit = make_circuit(num_qubits=1, num_clbits=1, rank=1, size=3)
++    circuit.recv_bits([0], 0).c_if([0]).x(0).send_bits([0], 2)
++    assert [type(op) for op in circuit] == [RecvBits, ClassicalControlledGate, SendBits]
++
++
++@pytest.mark.parametrize("use", [lambda c: c.c_if([0]), lambda c: c.send_bits([0], 1)])
++def test_a_bit_without_value_is_refused(make_circuit, use):
++    """Reading a bit nobody wrote would silently give a 0."""
++    with pytest.raises(ValueError, match="no value yet"):
++        use(make_circuit(num_qubits=1, num_clbits=1, rank=0, size=2))
++
++
++@pytest.mark.parametrize("use, error", [
++    (lambda c: c.c_if([]), ValueError),
++    (lambda c: c.c_if([0, 0]), ValueError),
++    (lambda c: c.c_if([5]), IndexError),
++    (lambda c: c.send_bits([0], 0), ValueError),
++    (lambda c: c.recv_bits([0], 0), ValueError),
++    (lambda c: c.c_if([0]).swap(0, 1), AttributeError),
++    (lambda c: c.mcz([]), ValueError),
++    (lambda c: c.c_if([0]).mcz([0, 0]), ValueError),
++    (lambda c: c.c_if([0]).x(7), IndexError),
++])
++def test_wrong_arguments_are_refused(make_circuit, use, error):
++    """And nothing is recorded."""
++    circuit = measured(make_circuit)
++    before = list(circuit)
++    with pytest.raises(error):
++        use(circuit)
++    assert list(circuit) == before
++
++
++def test_backends_without_support_say_so(make_circuit):
++    """Backends that do not implement the operation refuse it."""
++    from netqmpi.sdk.circuit import Circuit
++    circuit = measured(make_circuit)
++    with pytest.raises(NotImplementedError, match="cannot send classical bits"):
++        Circuit._translate_send_bits(circuit, SendBits([0], 1))
++
++
++# ----------------------------------------------------------------------
++# Translation to CUNQA
++# ----------------------------------------------------------------------
++
++def translate(size, body, qubits=2):
++    """Trace *body* on every rank and translate the group for CUNQA."""
++    pytest.importorskip("cunqa")
++    from netqmpi.runtime.adapters.cunqa.cunqa_circuit import CunqaCircuitAdapter, translate_group
++    from netqmpi.sdk.communicator import QMPICommunicator
++
++    class Comm(QMPICommunicator):
++        """Communicator that only knows its rank."""
++
++        def __enter__(self):
++            return None
++
++        def __exit__(self, *_):
++            return None
++
++    adapters = {}
++    for rank in range(size):
++        comm = Comm(rank, size)
++        adapters[rank] = CunqaCircuitAdapter(qubits, 3, comm)
++        body(comm, adapters[rank])
++    return [c.info["instructions"] for c in translate_group(adapters)]
++
++
++def test_cunqa_instructions():
++    """One instruction per bit, and the gate between cif and endcif."""
++    def body(comm, c):
++        if comm.rank == 0:
++            c.measure_all()
++            comm.send_bits(c, [0, 1], 1)
++        else:
++            comm.recv_bits(c, [1, 2], 0)
++            c.c_if([1, 2]).x(0)
++
++    sender, receiver = translate(2, body)
++    assert [(i["name"], i["clbits"], i["circuits"]) for i in sender[-2:]] == [
++        ("send", [0], ["rank_1"]), ("send", [1], ["rank_1"])]
++    assert [i["name"] for i in receiver] == ["recv", "recv", "cif", "x", "endcif"]
++    assert receiver[2]["clbits"] == [1, 2]
++
++
++def send_then_qubit(comm, c):
++    """Rank 0 sends a bit and then a qubit."""
++    if comm.rank == 0:
++        c.measure(1, 0).send_bits([0], 1).qsend([0], 1)
++
++
++@pytest.mark.parametrize("receiver, message", [
++    (lambda c: c.qrecv([0], 0).recv_bits([0], 0), "same order"),
++    (lambda c: c.qrecv([0], 0), "recv_bits 0 time"),
++    (lambda c: c.recv_bits([0, 1], 0).qrecv([0], 0), "expects 2"),
++])
++def test_mismatched_exchanges_are_reported(receiver, message):
++    """They would hang, or silently read the corrections of the teleportation."""
++    def body(comm, c):
++        send_then_qubit(comm, c)
++        if comm.rank == 1:
++            receiver(c)
++
++    with pytest.raises(RuntimeError, match=message):
++        translate(2, body)
++
++
++def test_matching_exchanges_are_accepted():
++    """Bits, qubits and lent qubits can be mixed if the order is the same."""
++    def body(comm, c):
++        send_then_qubit(comm, c)
++        if comm.rank == 1:
++            c.recv_bits([0], 0).qrecv([0], 0)
++        comm.expose(c, 1, [1], root=0)
++        comm.unexpose(c, [1], root=0)
++        if comm.rank == 1:
++            c.measure(0, 1).send_bits([1], 0)
++        else:
++            c.recv_bits([1], 1)
++
++    assert len(translate(2, body)) == 2

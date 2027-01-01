@@ -57,7 +57,7 @@ def _panel(ax, counts, title, ymax, width_inches):
     ax.spines["bottom"].set_color(MUTED)
 
 
-def draw_histograms(joint, per_qpu, path, title):
+def draw_histograms(joint, per_qpu, path, title, names=None):
     """Save an image with the global histogram and, below it, one per QPU.
 
     All the panels share the vertical scale. If there are more than ``MAX_BARS``
@@ -68,7 +68,9 @@ def draw_histograms(joint, per_qpu, path, title):
         per_qpu (list[collections.Counter]): Counts of each QPU, in rank order.
         path (str): Image file to create. Its extension sets the format.
         title (str): Title of the figure.
+        names (list[str] | None): Name of each QPU. By default, ``QPU 0``, ``QPU 1``...
     """
+    names = names or [f"QPU {i}" for i in range(len(per_qpu))]
     columns = min(len(per_qpu), COLUMNS)
     rows = -(-len(per_qpu) // columns)          # division rounded up
     width = max(7.5, 2.9 * columns)
@@ -78,12 +80,12 @@ def draw_histograms(joint, per_qpu, path, title):
 
     ymax = max(max(v for _, v in _top(c)) for c in (joint, *per_qpu))
     top = fig.add_subplot(grid[0, :])
-    order = " | ".join(f"QPU {i}" for i in range(len(per_qpu)))
+    order = " | ".join(names)
     _panel(top, joint, f"Global outcome ({order})", ymax, width)
     top.set_ylabel("Shots", color=MUTED, fontsize=9)
     for i, counts in enumerate(per_qpu):
         ax = fig.add_subplot(grid[1 + i // columns, i % columns])
-        _panel(ax, counts, f"QPU {i}", ymax, width / columns)
+        _panel(ax, counts, names[i], ymax, width / columns)
         if i % columns == 0:
             ax.set_ylabel("Shots", color=MUTED, fontsize=9)
     fig.savefig(path, dpi=150)

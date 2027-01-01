@@ -7,6 +7,7 @@ Generated automatically from the docstrings of the code.
 
 quantumai
 ghz_example
+grover_example
 netqmpivis
 tools
 ```

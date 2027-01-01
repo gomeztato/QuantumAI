@@ -5,6 +5,7 @@ algorithms. It is developed at [CESGA](https://www.cesga.es/), the Galicia Super
 Center, and its code is available on [GitHub](https://github.com/gomeztato/QuantumAI).
 
 - [](ghz_example.md): a GHZ state shared by 4 virtual QPUs on the QMIO supercomputer.
+- [](grover_example.md): a search shared out among several QPUs linked to a router.
 - [](netqmpivis.md): draws the distributed circuit of a netQMPI program.
 - [](api/index.md): reference of the code, generated from its docstrings.
 
@@ -13,6 +14,7 @@ Center, and its code is available on [GitHub](https://github.com/gomeztato/Quant
 :caption: Examples
 
 ghz_example
+grover_example
 ```
 
 ```{toctree}

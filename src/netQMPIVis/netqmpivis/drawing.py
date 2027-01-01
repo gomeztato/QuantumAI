@@ -152,6 +152,22 @@ class _Canvas:
             for y in ys:
                 self.box(x, y, name, angles or condition, above=condition if angles else "")
 
+    def controlled(self, x, rank, op):
+        """Draw a controlled gate.
+
+        Args:
+            x (float): Horizontal coordinate.
+            rank (int): Rank that applies it.
+            op (netqmpi.sdk.operations.ControlledGate): Gate.
+        """
+        self.line(x, [self.y(rank, q) for q in op.qubits])
+        for control in op.controls:
+            # A control on a communication qubit is a qubit lent by another rank
+            remote = control >= self.layout.program.circuits[rank].num_qubits
+            self.dot(x, self.y(rank, control), EXPOSE if remote else INK)
+        for gate in op.targets:
+            self.gate(x, rank, gate, controlled=True)
+
     def local(self, x, rank, op, wires):
         """Draw an operation that only involves one rank.
 
@@ -165,16 +181,15 @@ class _Canvas:
         if isinstance(op, Gate):
             self.gate(x, rank, op)
         elif isinstance(op, ControlledGate):
-            self.line(x, ys)
-            for control in op.controls:
-                # A control on a communication qubit is a qubit lent by another rank
-                remote = control >= self.layout.program.circuits[rank].num_qubits
-                self.dot(x, self.y(rank, control), EXPOSE if remote else INK)
-            for gate in op.targets:
-                self.gate(x, rank, gate, controlled=True)
+            self.controlled(x, rank, op)
         elif isinstance(op, ClassicalControlledGate):
+            condition = "if " + ",".join(f"c{b}" for b in op.cbits)
             for gate in op.targets:
-                self.gate(x, rank, gate, condition="if " + ",".join(f"c{b}" for b in op.cbits))
+                if isinstance(gate, ControlledGate):        # only in the prototype of netQMPI
+                    self.controlled(x, rank, gate)
+                    self.pen.text(x, max(self.y(rank, q) for q in gate.qubits) + .2, condition, 6, MUTED, valign="bottom")
+                else:
+                    self.gate(x, rank, gate, condition=condition)
         elif isinstance(op, Measure):
             self.box(x, ys[0], "M", f"c{op.cbit}", MEASURE, fill=MEASURE_FILL)
         elif isinstance(op, Reset):

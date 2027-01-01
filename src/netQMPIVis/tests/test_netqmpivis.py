@@ -9,7 +9,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.patches import FancyBboxPatch, Rectangle
 
 import netqmpivis
-from netqmpi.sdk.operations import ClassicalControlledGate, Gate, Measure, Operation
+from netqmpi.sdk.operations import ClassicalControlledGate, ControlledGate, Gate, Measure, Operation
 from netqmpivis.cli import main as cli
 from netqmpivis.drawing import LEFT, format_angle
 from netqmpivis.layout import arrange
@@ -619,3 +619,16 @@ def test_different_number_of_circuits(tmp_path, caplog):
     assert set(first.circuits) == {0, 1} and set(second.circuits) == {0}
     texts = [t.get_text() for t in netqmpivis.draw_program(second).axes[0].texts]
     assert "✗ " + text in texts and "communication with an error" not in texts
+
+
+def test_controlled_gate_under_condition():
+    """A gate with several qubits and a classical condition, as in the prototype of netQMPI."""
+    gate = ClassicalControlledGate([0], [Gate("Z", [2])])
+    gate._targets = [ControlledGate([0, 1], [Gate("Z", [2])])]      # netQMPI 0.4.0 does not accept it
+    gate._qubits = [0, 1, 2]
+    (program,) = trace(lambda env: env.create_circuit(3, 1).measure(0, 0).ops.add(gate), 1)
+    texts = [t.get_text() for t in netqmpivis.draw_program(program).axes[0].texts]
+    assert "if c0" in texts
+    event = PageReader(netqmpivis.to_html(program)).data["events"][1]
+    assert event["title"] == "Controlled Z, if c0"
+    assert dict(event["details"]) == {"Rank": "0", "Condition": "c0 = 1", "Control": "q0, q1", "Target": "q2", "Column": "1"}

@@ -7,7 +7,8 @@ from pathlib import Path
 DOCS = Path(__file__).parent.resolve()
 ROOT = DOCS.parent
 # Pages written in the README of each subproject
-READMES = {"ghz_example": ROOT / "src" / "GHZExample", "netqmpivis": ROOT / "src" / "netQMPIVis"}
+READMES = {"ghz_example": ROOT / "src" / "GHZExample", "grover_example": ROOT / "src" / "GroverExample",
+           "netqmpivis": ROOT / "src" / "netQMPIVis"}
 REPOSITORY = "https://github.com/gomeztato/QuantumAI"
 
 # The code is imported to read its docstrings

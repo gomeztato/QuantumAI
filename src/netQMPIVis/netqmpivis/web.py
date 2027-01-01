@@ -79,10 +79,9 @@ def _describe_local(op, circuit, format_angle):
             details.append(("Note", "the control is a qubit lent by another rank"))
         return f"Controlled {', '.join(g.name for g in op.targets)}", details
     if isinstance(op, ClassicalControlledGate):
-        details = [("Condition", " and ".join(f"c{b} = 1" for b in op.cbits))]
-        for gate in op.targets:
-            details += [("Qubit", _list("q", gate.qubits)), *_angles(gate, format_angle)]
-        return f"{', '.join(g.name for g in op.targets)} gate, if {_list('c', op.cbits)}", details
+        described = [_describe_local(gate, circuit, format_angle) for gate in op.targets]
+        details = [("Condition", " and ".join(f"c{b} = 1" for b in op.cbits)), *(d for _, more in described for d in more)]
+        return f"{', '.join(name for name, _ in described)}, if {_list('c', op.cbits)}", details
     if isinstance(op, Measure):
         return "Measurement", [("Qubit", f"q{op.qubit}"), ("Saved in", f"c{op.cbit}")]
     if isinstance(op, Reset):

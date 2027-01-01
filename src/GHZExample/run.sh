@@ -21,7 +21,7 @@ here="$(cd "$(dirname "$0")" && pwd)"; cd "$here" || exit 1
 source ./activate.sh >/dev/null 2>&1
 
 # Release the QPUs on exit, also after a failure or Ctrl+C
-family="ghz_$(date +%s)"; jobfile="logs/$family.job"
+family="ghz_$(date +%s)_$$"; jobfile="logs/$family.job"
 trap '[ -s "$jobfile" ] && scancel "$(cat "$jobfile")"' EXIT
 trap 'exit 130' INT TERM
 
