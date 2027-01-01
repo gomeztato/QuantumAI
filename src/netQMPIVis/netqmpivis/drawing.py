@@ -41,7 +41,7 @@ def format_angle(value):
     """
     if value == 0:
         return "0"
-    ratio = Fraction(value / math.pi).limit_denominator(64)
+    ratio = Fraction(value / math.pi).limit_denominator(4096)
     if ratio and math.isclose(float(ratio) * math.pi, value, rel_tol=1e-9):
         top = {1: "", -1: "-"}.get(ratio.numerator, str(ratio.numerator)) + "π"
         return top if ratio.denominator == 1 else f"{top}/{ratio.denominator}"

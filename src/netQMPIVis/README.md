@@ -115,6 +115,9 @@ netqmpivis -n 3 --columns 15 examples/qft.py
 
 ![Quantum Fourier transform in several rows](images/qft.png)
 
+This example accepts the number of qubits on each rank, 2 by default. With 9 qubits in total,
+`netqmpivis -n 3 examples/qft.py 3` has 96 columns, in 5 rows.
+
 ## Finding errors
 
 Programs with communication errors are also drawn, with the errors in red. It detects a

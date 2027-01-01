@@ -70,9 +70,17 @@ jobs:
       - name: Draw the examples and compile them
         run: |
           mkdir drawings
-          for example in ghz teleport missing_recv qft; do
+          for example in ghz teleport missing_recv; do
             # missing_recv.py has an error on purpose, so its exit code is 1
             netqmpivis -n 2 -f tex,tikz -o "drawings/$example" "examples/$example.py" || [ $? -eq 1 ]
+          done
+          # A long circuit, with 8 qubits, which must be split into several rows
+          netqmpivis -n 4 -f tex -o drawings/qft_long examples/qft.py 2
+          netqmpivis -n 4 -c 10 -f tex -o drawings/qft_narrow examples/qft.py 2
+          for file in qft_long qft_narrow; do
+            rows=$(grep -c 'Columns [0-9]* to [0-9]*' "drawings/$file.tex")
+            echo "$file: $rows rows"
+            test "$rows" -gt 1
           done
           cd drawings
           # Also as part of another document, as the README explains
