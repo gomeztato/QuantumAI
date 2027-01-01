@@ -31,11 +31,41 @@ It creates `ghz.png` in the current folder.
 | Option | Meaning | Default |
 |---|---|---|
 | `-n`, `--ranks` | Number of ranks | Required |
-| `-o`, `--output` | Image to create: `.png`, `.svg` or `.pdf` | `<program>.png` |
+| `-o`, `--output` | File to create. Its extension sets the [format](#formats) | `<program>.png` |
+| `-f`, `--format` | One or more formats, separated by commas, instead of the extension | |
 | `--log-level` | `debug`, `info`, `warning` or `error` | `info` |
 
 Anything after the name of the program is passed to it as arguments. If the program creates
-several circuits per rank, there is one numbered image for each.
+several circuits per rank, there is one numbered file for each.
+
+### Formats
+
+| Extension | Use |
+|---|---|
+| `.png`, `.jpg`, `.jpeg` | Images for the web, notes or slides. PNG is sharper for this kind of drawing |
+| `.pdf`, `.svg` | Vector graphics, which can be enlarged without losing quality |
+| `.tikz` | TikZ code of the picture, to include it in a LaTeX document |
+| `.tex` | Complete LaTeX document with the picture, ready to compile |
+
+For example, `netqmpivis -n 3 -f pdf,jpeg,tikz examples/ghz.py` creates `ghz.pdf`, `ghz.jpeg`
+and `ghz.tikz`.
+
+In LaTeX, the picture only needs the `tikz` package and uses the sans serif font of the
+document:
+
+```latex
+\usepackage{tikz}
+...
+\begin{figure}
+  \centering
+  \input{ghz.tikz}
+  \caption{GHZ state shared by 3 ranks.}
+\end{figure}
+```
+
+To change the size, edit `x` and `y` in the first line of the picture: the texts keep theirs.
+To scale everything, use `\resizebox{\linewidth}{!}{\input{ghz.tikz}}`, which needs the
+`graphicx` package. The colours are defined at the beginning, with names such as `nqExpose`.
 
 From Python, for example in a notebook:
 
@@ -44,6 +74,10 @@ import netqmpivis
 
 figures = netqmpivis.draw("examples/ghz.py", size=3)    # or a main(env) function
 figures[0]
+
+(program,) = netqmpivis.trace("examples/ghz.py", size=3)
+netqmpivis.save(program, "ghz.pdf")
+code = netqmpivis.to_tikz(program)
 ```
 
 ## Reading the drawings
@@ -107,8 +141,8 @@ reported as an error.
   circuits created until then are drawn, with a warning.
 - Programs that need `comm.mpi`, such as the [GHZ example](../GHZExample/README.md) of this
   project, are not supported, because it is not part of netQMPI.
-- Long circuits are drawn in a single row, so the image can be very wide. SVG or PDF are
-  better in that case.
+- Long circuits are drawn in a single row, so the image can be very wide. Vector
+  formats are better in that case.
 
 ## Tests
 

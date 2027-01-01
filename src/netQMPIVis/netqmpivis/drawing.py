@@ -1,16 +1,13 @@
-"""Draws distributed programs with matplotlib."""
+"""Draws distributed programs, as images or as TikZ code."""
 import math
 from fractions import Fraction
 from pathlib import Path
-
-from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
-from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
 
 from netqmpi.sdk.operations import (
     Barrier, ClassicalControlledGate, ControlledGate, Gate, Measure, Reset,
 )
 from netqmpivis.layout import arrange, sends
+from netqmpivis.pens import INCHES, MatplotlibPen, TikzPen
 from netqmpivis.tracer import trace
 
 INK, MUTED, WIRE, BAND = "#191919", "#666666", "#9c9c9c", "#f4f5f7"
@@ -19,9 +16,16 @@ MEASURE, MEASURE_FILL = "#00b894", "#d5f3ec"     # also classical bits
 BOX = .62           # side of a gate, in columns
 ROW = .8            # height of a row, in columns
 GAP = .75           # space between ranks, in rows
-INCHES = .62        # width of a column
 MARGIN = .12        # space around the drawing, in inches
+LINE = .32          # height of a line of text, in columns
 LEFT = 2.6          # space for the names of ranks and wires, in columns
+
+
+# Names of the colours in the TikZ code, where they can be changed
+COLORS = {INK: "nqInk", MUTED: "nqMuted", WIRE: "nqWire", BAND: "nqBand", TRANSFER: "nqTransfer", EXPOSE: "nqExpose",
+          PROBLEM: "nqProblem", MEASURE: "nqMeasure", MEASURE_FILL: "nqMeasureFill", "white": "white"}
+#: Formats that can be created, by the extension of the file.
+FORMATS = (".png", ".jpg", ".jpeg", ".pdf", ".svg", ".tikz", ".tex")
 
 
 def format_angle(value):
@@ -43,15 +47,15 @@ def format_angle(value):
 
 
 class _Canvas:
-    """Draws the elements of a layout on some axes.
+    """Draws the elements of a layout.
 
     Args:
-        ax (matplotlib.axes.Axes): Axes to draw on.
+        pen (netqmpivis.pens.Pen): Pen to draw with.
         layout (netqmpivis.layout.Layout): Positions of the elements.
     """
 
-    def __init__(self, ax, layout):
-        self.ax, self.layout = ax, layout
+    def __init__(self, pen, layout):
+        self.pen, self.layout = pen, layout
         ranks = sorted(layout.program.circuits)
         self._y = {(rank, wire): -(row + GAP * ranks.index(rank)) * ROW
                    for (rank, wire), row in layout.wires.items()}
@@ -75,10 +79,10 @@ class _Canvas:
             x (float): Horizontal coordinate.
             ys (list[float]): Heights to cover.
             color (str): Colour.
-            style (str): Style of the line, as in matplotlib.
+            style (str): Style of the line, as in :meth:`netqmpivis.pens.Pen.line`.
             width (float): Width in points.
         """
-        self.ax.plot([x, x], [min(ys), max(ys)], color=color, ls=style, lw=width, zorder=3)
+        self.pen.line([(x, min(ys)), (x, max(ys))], color, width, style)
 
     def dot(self, x, y, color=INK):
         """Draw the dot of a control.
@@ -88,7 +92,7 @@ class _Canvas:
             y (float): Vertical coordinate.
             color (str): Colour.
         """
-        self.ax.add_patch(Circle((x, y), .09, color=color, zorder=5))
+        self.pen.circle(x, y, .09, color)
 
     def box(self, x, y, text, detail="", color=INK, above="", fill="white"):
         """Draw a box with a name.
@@ -102,15 +106,13 @@ class _Canvas:
             above (str): Text above the box.
             fill (str): Colour of the background.
         """
-        self.ax.add_patch(FancyBboxPatch((x - BOX / 2, y - BOX / 2), BOX, BOX, fc=fill, ec=color, lw=1.2,
-                                         boxstyle="round,pad=0,rounding_size=.07", zorder=4))
+        self.pen.rectangle(x - BOX / 2, y - BOX / 2, BOX, BOX, fill, color, 1.2, rounded=.07, layer=4)
         size = 9.5 if len(text) < 3 else 7.5 if len(text) == 3 else 6
-        self.ax.text(x, y + (.1 if detail else 0), text, ha="center", va="center", fontsize=size, color=INK, zorder=6)
+        self.pen.text(x, y + (.1 if detail else 0), text, size, INK)
         if detail:
-            self.ax.text(x, y - .17, detail, ha="center", va="center", color=MUTED, zorder=6,
-                         fontsize=6.5 if len(detail) < 6 else 5.2)
+            self.pen.text(x, y - .17, detail, 6.5 if len(detail) < 6 else 5.2, MUTED)
         if above:
-            self.ax.text(x, y + BOX / 2 + .03, above, ha="center", va="bottom", fontsize=6, color=MUTED, zorder=6)
+            self.pen.text(x, y + BOX / 2 + .03, above, 6, MUTED, valign="bottom")
 
     def gate(self, x, rank, gate, controlled=False, condition=""):
         """Draw a gate, with the usual symbols for X, Z and SWAP where they apply.
@@ -126,12 +128,13 @@ class _Canvas:
         if gate.name == "SWAP":
             self.line(x, ys)
             for y in ys:
-                self.ax.plot(x, y, marker="x", ms=8, mew=1.6, color=INK, zorder=5)
+                for side in (-.09, .09):
+                    self.pen.line([(x - .09, y - side), (x + .09, y + side)], INK, 1.6, layer=5)
         elif controlled and gate.name == "X":
             for y in ys:
-                self.ax.add_patch(Circle((x, y), .17, fc="white", ec=INK, lw=1.3, zorder=4))
-                self.ax.plot([x - .17, x + .17], [y, y], color=INK, lw=1.3, zorder=5)
-                self.ax.plot([x, x], [y - .17, y + .17], color=INK, lw=1.3, zorder=5)
+                self.pen.circle(x, y, .17, "white", INK, 1.3, layer=4)
+                self.pen.line([(x - .17, y), (x + .17, y)], INK, 1.3, layer=5)
+                self.pen.line([(x, y - .17), (x, y + .17)], INK, 1.3, layer=5)
         elif controlled and gate.name == "Z":
             for y in ys:
                 self.dot(x, y)
@@ -188,19 +191,19 @@ class _Canvas:
         color = PROBLEM if event.problem else MEASURE if bits else TRANSFER
         if len(ends) == 2:
             (_, start), (_, end) = ends[True], ends[False]
-            away = math.copysign(.13, end - start)
+            way = math.copysign(1, end - start)
             if bits:
-                head = end - math.copysign(.12, end - start)
+                head = end - .12 * way
                 for side in (-.035, .035):
                     self.line(x + side, [start, head], color, width=1.2)
-                self.ax.plot(x, head, marker="^" if end > start else "v", ms=7, color=color, zorder=5)
-                self.ax.add_patch(Rectangle((x - .08, start - .08), .16, .16, color=color, zorder=5))
-                self.caption(x, start, end, event)
-                return
-            self.ax.annotate("", (x, end - away), (x, start), zorder=5,
-                             arrowprops=dict(arrowstyle="-|>", color=color, lw=1.8, shrinkA=0, shrinkB=0))
-            self.ax.add_patch(Circle((x, start), .13, color=color, zorder=5))
-            self.ax.add_patch(Circle((x, end), .13, fc="white", ec=color, lw=1.8, zorder=5))
+                self.pen.triangle(x, head, way > 0, color)
+                self.pen.rectangle(x - .08, start - .08, .16, .16, color)
+            else:
+                head = end - .21 * way
+                self.line(x, [start, head], color, width=1.8)
+                self.pen.triangle(x, head, way > 0, color)
+                self.pen.circle(x, start, .13, color)
+                self.pen.circle(x, end, .13, "white", color, 1.8)
             self.caption(x, start, end, event)
         else:
             for giving, (rank, y) in ends.items():
@@ -216,8 +219,7 @@ class _Canvas:
             end (float): Height of the other end.
             event (netqmpivis.layout.Event): Communication.
         """
-        self.ax.text(x + .09, (start + end) / 2, event.describe(), rotation=90, ha="left", va="center", fontsize=6,
-                     color=INK, zorder=6, bbox=dict(fc="white", ec="none", alpha=.75, pad=.6))
+        self.pen.text(x + .09, (start + end) / 2, event.describe(), 6, INK, align="left", vertical=True, background=True)
 
     def window(self, x, event):
         """Draw the start or the end of an expose, when a qubit is lent to other ranks.
@@ -234,9 +236,9 @@ class _Canvas:
         root = next(iter(event.ops.values())).root
         for rank, y in points.items():
             if rank == root:
-                self.ax.add_patch(Circle((x, y), .13, color=color, zorder=5))
+                self.pen.circle(x, y, .13, color)
             else:
-                self.ax.add_patch(Rectangle((x - .11, y - .11), .22, .22, fc="white", ec=color, lw=1.8, zorder=5))
+                self.pen.rectangle(x - .11, y - .11, .22, .22, "white", color, 1.8)
         if root not in points:
             return
         owner, captioned = points[root], False
@@ -248,7 +250,7 @@ class _Canvas:
                     tip, up = y - .21 * side, side > 0
                 else:
                     tip, up = previous + .23 * side, side < 0
-                self.ax.plot(x, tip, marker="^" if up else "v", ms=6.5, color=color, zorder=5)
+                self.pen.triangle(x, tip, up, color)
                 if not captioned:
                     self.caption(x, previous, y, event)
                     captioned = True
@@ -262,16 +264,15 @@ class _Canvas:
             ys = [y for (r, _), y in self._y.items() if r == rank]
             if not ys:
                 continue
-            self.ax.add_patch(Rectangle((-LEFT, min(ys) - .55), end + LEFT + .2, max(ys) - min(ys) + 1.1, fc=BAND, ec="none", zorder=0))
-            self.ax.text(.15 - LEFT, (max(ys) + min(ys)) / 2, f"Rank {rank}", ha="left", va="center",
-                         fontsize=10, fontweight="bold", color=INK)
+            self.pen.rectangle(-LEFT, min(ys) - .55, end + LEFT + .2, max(ys) - min(ys) + 1.1, BAND, layer=0)
+            self.pen.text(.15 - LEFT, (max(ys) + min(ys)) / 2, f"Rank {rank}", 10, INK, align="left", bold=True)
             for (r, wire), y in self._y.items():
                 if r != rank:
                     continue
                 data = wire < circuits[rank].num_qubits
                 name = f"q{wire}" if data else f"comm {wire - circuits[rank].num_qubits}"
-                self.ax.text(-.45, y, name, ha="right", va="center", fontsize=8 if data else 6.5, color=INK if data else MUTED)
-                self.ax.plot([-.35, end], [y, y], color=WIRE, lw=1 if data else .6, ls="-" if data else (0, (1, 3)), zorder=1)
+                self.pen.text(-.45, y, name, 8 if data else 6.5, INK if data else MUTED, align="right")
+                self.pen.line([(-.35, y), (end, y)], WIRE, 1 if data else .6, "-" if data else ".", layer=1)
         self._lent_wires(end)
 
     def _lent_wires(self, end):
@@ -288,31 +289,35 @@ class _Canvas:
                     if event.kind == "expose" and rank != op.root:
                         opened[key] = event.column + .5
                     elif key in opened:
-                        self.ax.plot([opened.pop(key), event.column + .5], [self.y(*key)] * 2, color=EXPOSE, lw=2, zorder=2)
+                        self.pen.line([(opened.pop(key), self.y(*key)), (event.column + .5, self.y(*key))], EXPOSE, 2, layer=2)
         for key, start in opened.items():       # never closed
-            self.ax.plot([start, end], [self.y(*key)] * 2, color=EXPOSE, lw=2, zorder=2)
+            self.pen.line([(start, self.y(*key)), (end, self.y(*key))], EXPOSE, 2, layer=2)
 
-    def legend(self):
+    def legend(self, x, y):
         """Explain the measurements and communications that appear in the drawing.
 
-        Returns:
-            list[matplotlib.lines.Line2D]: One entry for each kind.
+        Args:
+            x (float): Left side.
+            y (float): Height of the first entry.
         """
-        kinds = {e.kind for e in self.layout.events}
-        items = []
-        if any(isinstance(op, Measure) for e in self.layout.events for op in e.ops.values()):
-            items.append(Line2D([], [], color=MEASURE, marker="s", ms=8, mfc=MEASURE_FILL, lw=0, label="measurement into a classical bit"))
-        if any(e.kind == "transfer" and not e.problem for e in self.layout.events):
-            items.append(Line2D([], [], color=TRANSFER, marker="o", lw=1.8, label="qubit sent: sender → receiver"))
-        if any(e.kind == "bits" and not e.problem for e in self.layout.events):
-            items.append(Line2D([], [], color=MEASURE, marker="s", ms=4, lw=3.2, label="classical bits sent: sender → receiver"))
-        if "expose" in kinds:
-            items.append(Line2D([], [], color=EXPOSE, marker="s", mfc="white", lw=1.8, label="qubit lent as a control (expose): owner → receivers"))
-        if "unexpose" in kinds:
-            items.append(Line2D([], [], color=EXPOSE, marker="s", mfc="white", lw=1.8, ls=":", label="end of the loan (unexpose): receivers → owner"))
-        if self.layout.problems:
-            items.append(Line2D([], [], color=PROBLEM, marker="s", mfc="white", lw=0, label="communication with an error"))
-        return items
+        for kind, label in _legend(self.layout):
+            middle = x + .3
+            if kind == "measure":
+                self.pen.rectangle(middle - .1, y - .1, .2, .2, MEASURE_FILL, MEASURE, 1)
+            elif kind == "problem":
+                self.pen.rectangle(middle - .08, y - .08, .16, .16, "white", PROBLEM, 1.4)
+            elif kind == "transfer":
+                self.pen.line([(x, y), (x + .6, y)], TRANSFER, 1.8)
+                self.pen.circle(middle, y, .08, TRANSFER)
+            elif kind == "bits":
+                for side in (-.035, .035):
+                    self.pen.line([(x, y + side), (x + .6, y + side)], MEASURE, 1.2)
+                self.pen.rectangle(middle - .07, y - .07, .14, .14, MEASURE)
+            else:
+                self.pen.line([(x, y), (x + .6, y)], EXPOSE, 1.8, "-" if kind == "expose" else ":")
+                self.pen.rectangle(middle - .08, y - .08, .16, .16, "white", EXPOSE, 1.4)
+            self.pen.text(x + .8, y, label, 8, INK, align="left")
+            y -= LINE
 
     def render(self):
         """Draw the whole program."""
@@ -328,8 +333,61 @@ class _Canvas:
                 self.window(x, event)
 
 
+def _legend(layout):
+    """List the entries of the legend.
+
+    Args:
+        layout (netqmpivis.layout.Layout): Layout.
+
+    Returns:
+        list[tuple[str, str]]: Kind and explanation of each symbol that appears.
+    """
+    kinds = {event.kind for event in layout.events if not event.problem or event.kind in ("expose", "unexpose")}
+    if any(isinstance(op, Measure) for event in layout.events for op in event.ops.values()):
+        kinds.add("measure")
+    if layout.problems:
+        kinds.add("problem")
+    return [(kind, label) for kind, label in (
+        ("measure", "measurement into a classical bit"),
+        ("transfer", "qubit sent: sender → receiver"),
+        ("bits", "classical bits sent: sender → receiver"),
+        ("expose", "qubit lent as a control (expose): owner → receivers"),
+        ("unexpose", "end of the loan (unexpose): receivers → owner"),
+        ("problem", "communication with an error"),
+    ) if kind in kinds]
+
+
+def _compose(program, make_pen):
+    """Draw a program with a pen: title, errors, circuit and legend.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program to draw.
+        make_pen (Callable): Creates the pen, given the left, right, bottom and top of the page.
+
+    Returns:
+        netqmpivis.pens.Pen: The pen, after drawing.
+    """
+    layout = arrange(program)
+    title = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
+    rows = len(layout.wires) + GAP * (len(program.circuits) - 1)
+    margin, edge = MARGIN / INCHES, .55         # edge: top of the first band
+    top = edge + .73 + LINE * len(layout.problems)
+    bottom = edge - (rows * ROW + .3)           # bottom of the last band
+    # The width of the texts is not known, so it is estimated
+    width = max(layout.columns + LEFT + .2, 7.7, .2 * len(title), *(.125 * len(p) for p in layout.problems))
+    pen = make_pen((-LEFT - margin, width - LEFT + margin, bottom - .16 - LINE * len(_legend(layout)), top))
+
+    canvas = _Canvas(pen, layout)
+    pen.text(-LEFT, top - .16, title, 12, INK, align="left", valign="top", bold=True)
+    for i, problem in enumerate(layout.problems):
+        pen.text(-LEFT, top - .61 - LINE * i, "✗ " + problem, 8.5, PROBLEM, align="left", valign="top")
+    canvas.render()
+    canvas.legend(-LEFT, bottom - .2)
+    return pen
+
+
 def draw_program(program):
-    """Draw one distributed circuit.
+    """Draw one distributed circuit with matplotlib.
 
     Args:
         program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
@@ -337,32 +395,44 @@ def draw_program(program):
     Returns:
         matplotlib.figure.Figure: The drawing.
     """
-    layout = arrange(program)
-    figure = Figure(facecolor="white")
-    ax = figure.add_axes((0, 0, 1, 1))
-    canvas = _Canvas(ax, layout)
-    canvas.render()
-    items, problems = canvas.legend(), layout.problems
-    title = f"{program.name}, {program.size} rank" + ("s" if program.size > 1 else "")
+    return _compose(program, MatplotlibPen).figure
 
-    # Everything is placed in inches, from top to bottom: title, problems, drawing and legend
-    rows = len(layout.wires) + GAP * (len(program.circuits) - 1)
-    columns, height = layout.columns + LEFT + .2, rows * ROW + .3
-    header, footer = .45 + .2 * len(problems), .1 + .2 * len(items)
-    total = header + height * INCHES + footer
-    width = max(5, columns * INCHES + 2 * MARGIN, *(.075 * len(p) for p in problems), .12 * len(title))
-    figure.set_size_inches(width, total)
-    ax.set_position((MARGIN / width, footer / total, columns * INCHES / width, height * INCHES / total))
-    ax.set_xlim(-LEFT, layout.columns + .2)
-    ax.set_ylim(.55 - height, .55)
-    ax.axis("off")
-    figure.text(MARGIN / width, 1 - .1 / total, title, va="top", fontsize=12, fontweight="bold", color=INK)
-    for i, problem in enumerate(problems):
-        figure.text(MARGIN / width, 1 - (.38 + .2 * i) / total, "✗ " + problem, va="top", fontsize=8.5, color=PROBLEM)
-    if items:
-        figure.legend(handles=items, loc="upper left", bbox_to_anchor=(MARGIN / width, footer / total), ncols=1,
-                      borderaxespad=0, borderpad=.3, frameon=False, fontsize=8, labelcolor=INK)
-    return figure
+
+def to_tikz(program, standalone=False):
+    """Draw one distributed circuit as TikZ code.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
+        standalone (bool): Whether to write a complete LaTeX document, which can be compiled
+            as it is, instead of only the ``tikzpicture``.
+
+    Returns:
+        str: LaTeX code.
+    """
+    return _compose(program, lambda box: TikzPen(box, COLORS)).code(standalone)
+
+
+def save(program, path):
+    """Draw one distributed circuit and save it.
+
+    Args:
+        program (netqmpivis.tracer.Program): Program obtained with :func:`netqmpivis.trace`.
+        path (str | pathlib.Path): File to create. Its extension, one of :data:`FORMATS`, sets
+            the format. ``.tikz`` only has the picture, to include it in a document with
+            ``\\input``, and ``.tex`` is a complete document.
+
+    Raises:
+        ValueError: If the extension is not supported.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in FORMATS:
+        raise ValueError(f"unknown format '{path.suffix}' in {path.name}. Use one of: {', '.join(FORMATS)}")
+    if suffix in (".tikz", ".tex"):
+        path.write_text(to_tikz(program, standalone=suffix == ".tex"), encoding="utf-8", newline="\n")
+        return
+    options = {"pil_kwargs": {"quality": 95}} if suffix in (".jpg", ".jpeg") else {}
+    draw_program(program).savefig(path, dpi=150, bbox_inches="tight", pad_inches=.05, **options)
 
 
 def draw(program, size, output=None, args=()):
@@ -371,37 +441,26 @@ def draw(program, size, output=None, args=()):
     Args:
         program (str | pathlib.Path | Callable): File of the program, or its ``main`` function.
         size (int): Number of ranks.
-        output (str | pathlib.Path | None): Image to create. Its extension sets the format:
-            ``.png``, ``.svg`` or ``.pdf``. If there are several circuits, a number is added
-            to each name. If it is ``None``, nothing is saved.
+        output (str | pathlib.Path | None): File to create, as in :func:`save`. If there are
+            several circuits, a number is added to each name. If it is ``None``, nothing is saved.
         args (Sequence[str]): Arguments for the program.
 
     Returns:
         list[matplotlib.figure.Figure]: One drawing per distributed circuit.
     """
-    figures = [draw_program(p) for p in trace(program, size, args)]
+    programs = trace(program, size, args)
     if output is not None:
-        for figure, path in zip(figures, output_paths(output, len(figures))):
-            save(figure, path)
-    return figures
-
-
-def save(figure, path):
-    """Save a drawing, adjusting the image to its content.
-
-    Args:
-        figure (matplotlib.figure.Figure): Drawing.
-        path (str | pathlib.Path): Image to create.
-    """
-    figure.savefig(path, dpi=150, bbox_inches="tight", pad_inches=.12)
+        for item, path in zip(programs, output_paths(output, len(programs))):
+            save(item, path)
+    return [draw_program(item) for item in programs]
 
 
 def output_paths(output, count):
-    """Name the images of a program.
+    """Name the files of a program.
 
     Args:
         output (str | pathlib.Path): Name given by the user.
-        count (int): Number of images.
+        count (int): Number of files.
 
     Returns:
         list[pathlib.Path]: The same name, or numbered ones if there are several.

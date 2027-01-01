@@ -1,4 +1,5 @@
 """Tests of netQMPIVis."""
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from netqmpi.sdk.operations import ClassicalControlledGate, Gate, Operation
 from netqmpivis.cli import main as cli
 from netqmpivis.drawing import format_angle
 from netqmpivis.layout import arrange
+from netqmpivis.pens import TikzPen
 from netqmpivis.tracer import TraceError, trace
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
@@ -164,11 +166,11 @@ def test_measurements_stand_out():
     gate, measurement = sorted(boxes, key=lambda p: p.get_x())
     assert gate.get_facecolor() != measurement.get_facecolor()
     assert gate.get_edgecolor() != measurement.get_edgecolor()
-    assert [t.get_text() for t in figure.legends[0].get_texts()] == ["measurement into a classical bit"]
+    assert "measurement into a classical bit" in [t.get_text() for t in figure.axes[0].texts]
 
 
 def test_legend_fits():
-    """The legend is inside the figure, even with all its entries."""
+    """All the texts are inside the figure, even with every entry in the legend."""
     def body(comm, c):
         """Use every kind of communication, one of them wrong.
 
@@ -186,11 +188,65 @@ def test_legend_fits():
 
     figure = netqmpivis.draw_program(layout_of(body).program)
     figure.canvas.draw()
-    (legend,) = figure.legends
-    assert len(legend.get_texts()) == 4
-    assert legend.get_window_extent().y0 >= 0
-    drawing = figure.axes[0].get_window_extent()
-    assert legend.get_window_extent().y1 <= drawing.y0 + 1       # and below the drawing
+    texts = [(item.get_text(), item.get_window_extent()) for item in figure.axes[0].texts]
+    assert sum("→ " in text or "error" in text for text, _ in texts) == 4
+    page = figure.bbox
+    for text, box in texts:
+        assert page.x0 <= box.x0 and box.x1 <= page.x1 and page.y0 <= box.y0 and box.y1 <= page.y1, text
+
+
+@pytest.mark.parametrize("suffix, start", [
+    (".png", b"\x89PNG"), (".jpg", b"\xff\xd8\xff"), (".jpeg", b"\xff\xd8\xff"), (".pdf", b"%PDF"), (".svg", b"<?xml"),
+    (".tikz", b"% Created by netQMPIVis"), (".tex", b"\\documentclass")])
+def test_formats(tmp_path, suffix, start):
+    """The extension sets the format of the file.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+        suffix (str): Extension.
+        start (bytes): First bytes of a file in that format.
+    """
+    netqmpivis.draw(EXAMPLES / "ghz.py", 3, tmp_path / f"drawing{suffix}")
+    assert (tmp_path / f"drawing{suffix}").read_bytes().startswith(start)
+
+
+def test_several_formats(tmp_path):
+    """The command line can create several formats at once, and rejects unknown ones.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+    """
+    script = str(EXAMPLES / "teleport.py")
+    assert cli(["-n", "2", "-f", "pdf,jpeg,tikz", "-o", str(tmp_path / "a"), script]) == 0
+    assert sorted(f.suffix for f in tmp_path.iterdir()) == [".jpeg", ".pdf", ".tikz"]
+    assert cli(["-n", "2", "-o", str(tmp_path / "a.bmp"), script]) == 2
+    with pytest.raises(SystemExit):
+        cli(["-n", "2", "-f", "bmp", script])
+
+
+@pytest.mark.parametrize("script, size", [("ghz.py", 3), ("teleport.py", 2), ("missing_recv.py", 2)])
+def test_tikz_is_well_formed(script, size):
+    """The code is balanced, only uses ASCII and defines the colours it uses.
+
+    Args:
+        script (str): Example to draw.
+        size (int): Number of ranks.
+    """
+    (program,) = trace(EXAMPLES / script, size)
+    code = netqmpivis.to_tikz(program, standalone=True)
+    assert code.isascii()
+    body = re.sub(r"\\[{}$%_&#\\]", "", code)      # without the escaped characters
+    for opening, closing in ("{}", "[]", "()"):
+        assert body.count(opening) == body.count(closing)
+    assert body.count("$") % 2 == 0
+    assert set(re.findall(r"nq[A-Za-z]+", code)) == set(re.findall(r"definecolor{(nq[A-Za-z]+)}", code))
+    lines = [line.strip() for line in code.splitlines()]
+    assert all(line.endswith(";") for line in lines if line.startswith((r"\draw", r"\path", r"\node", r"\useasboundingbox")))
+
+
+def test_tikz_escapes_names():
+    """Names with characters that LaTeX interprets are shown as they are."""
+    assert TikzPen.escape("a_b 50% |0⟩→π √X") == r"a\_b 50\% $|0\rangle$$\rightarrow$$\pi$ $\sqrt{\mathrm{X}}$"
 
 
 def test_classical_bits():

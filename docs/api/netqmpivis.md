@@ -27,6 +27,12 @@ Reference of [netQMPIVis](../netqmpivis.md).
 .. automodule:: netqmpivis.drawing
 ```
 
+## netqmpivis.pens
+
+```{eval-rst}
+.. automodule:: netqmpivis.pens
+```
+
 ## netqmpivis.cli
 
 ```{eval-rst}

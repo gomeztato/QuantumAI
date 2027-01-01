@@ -4,13 +4,32 @@ import logging
 import sys
 from pathlib import Path
 
-from netqmpivis.drawing import draw_program, output_paths, save
+from netqmpivis.drawing import FORMATS, output_paths, save
 from netqmpivis.layout import arrange
 from netqmpivis.tracer import TraceError, trace
 
 log = logging.getLogger("netqmpivis")
 #: Logging levels that can be chosen with ``--log-level``.
 LEVELS = ("debug", "info", "warning", "error")
+
+
+def formats(text):
+    """Read a list of formats separated by commas.
+
+    Args:
+        text (str): List, such as ``"pdf,tikz"``.
+
+    Returns:
+        list[str]: Extensions, such as ``[".pdf", ".tikz"]``.
+
+    Raises:
+        argparse.ArgumentTypeError: If any of them is unknown.
+    """
+    found = ["." + item.strip().lower().lstrip(".") for item in text.split(",")]
+    unknown = [item[1:] for item in found if item not in FORMATS]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"unknown format: {', '.join(unknown)}. Use: {', '.join(f[1:] for f in FORMATS)}")
+    return found
 
 
 def parse_args(argv=None):
@@ -20,12 +39,14 @@ def parse_args(argv=None):
         argv (list[str] | None): Arguments. By default, those of the process.
 
     Returns:
-        argparse.Namespace: ``ranks``, ``output``, ``log_level``, ``script`` and ``args``.
+        argparse.Namespace: ``ranks``, ``output``, ``format``, ``log_level``, ``script`` and ``args``.
     """
     parser = argparse.ArgumentParser(prog="netqmpivis", description="Draws the distributed circuit of a netQMPI program. "
                                      "The quantum part is not run, but the classical code of the program is.")
     parser.add_argument("-n", "--ranks", type=int, required=True, help="number of ranks")
-    parser.add_argument("-o", "--output", help="image to create: .png, .svg or .pdf (default: <program>.png)")
+    parser.add_argument("-o", "--output", help="file to create; its extension sets the format (default: <program>.png)")
+    parser.add_argument("-f", "--format", type=formats, default=[], metavar="FORMAT[,FORMAT...]",
+                        help="formats to create, instead of the extension of the output: " + ", ".join(f[1:] for f in FORMATS))
     parser.add_argument("--log-level", choices=LEVELS, default="info", help="amount of information (default: info)")
     parser.add_argument("script", help="netQMPI program with a main(env) function")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments of the program")
@@ -50,11 +71,13 @@ def main(argv=None):
         paths = output_paths(args.output or Path(args.script).stem + ".png", len(programs))
         problems = []
         for program, path in zip(programs, paths):
-            save(draw_program(program), path)
+            files = [path.with_suffix(suffix) for suffix in args.format] or [path]
+            for file in files:
+                save(program, file)
             layout = arrange(program)
             kinds = [event.kind for event in layout.events if not event.problem]
             log.info("%s: qubits sent: %d, qubits lent: %d, bit transfers: %d, columns: %d. Saved to %s", program.name,
-                     kinds.count("transfer"), kinds.count("expose"), kinds.count("bits"), layout.columns, path)
+                     kinds.count("transfer"), kinds.count("expose"), kinds.count("bits"), layout.columns, ", ".join(map(str, files)))
             for event in layout.events:
                 if event.kind != "local":
                     log.debug("column %d: %s%s", event.column, event.describe().replace("→", "->"), " (cannot take place)" if event.problem else "")
