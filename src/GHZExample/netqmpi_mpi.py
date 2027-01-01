@@ -66,7 +66,14 @@ def setup_logging(level, rank):
 # ----------------------------------------------------------------------
 
 def _name(rank):
-    """Name of the circuit of a rank. It is all we need to know about the others."""
+    """Name the circuit of a rank. It is all we need to know about the others.
+
+    Args:
+        rank (int): Rank that owns the circuit.
+
+    Returns:
+        str: Name of its circuit, the same on every rank.
+    """
     return f"rank_{rank}"
 
 
@@ -206,7 +213,13 @@ class MPICommunicator(CunqaCommunicator):
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Run the circuits created inside the ``with comm:`` block.
 
-        This is a collective operation: all the ranks must get here.
+        This is a collective operation: all the ranks must get here. If the block
+        raised an exception, nothing is run and the exception is let through.
+
+        Args:
+            exc_type (type | None): Type of the exception raised in the block, if any.
+            exc_val (BaseException | None): The exception, if any.
+            exc_tb (types.TracebackType | None): Its traceback, if any.
 
         Raises:
             RuntimeError: If the ranks have created a different number of circuits,

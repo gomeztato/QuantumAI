@@ -39,8 +39,15 @@ pip install -e ".[docs]"
 sphinx-build -W docs docs/_build/html
 ```
 
-Then open `docs/_build/html/index.html`. On GitHub, the
-[Documentation](.github/workflows/docs.yml) action generates it on every change to `main`
+Every module, class and function, including private ones, must have a docstring in Google
+style that describes its arguments, results and exceptions. Check it with:
+
+```
+python tools/check_docstrings.py
+```
+
+To see the documentation, open `docs/_build/html/index.html`. On GitHub, the
+[Documentation](.github/workflows/docs.yml) action runs this check and generates it on every change to `main`
 and keeps it as a downloadable artifact of the run.
 
 ## Structure
@@ -49,6 +56,7 @@ and keeps it as a downloadable artifact of the run.
 src/quantumai/    Source code of the package
 src/GHZExample/   Example: GHZ state across 4 virtual QPUs
 tests/            Tests
+tools/            Scripts to maintain the project
 docs/             Documentation site and images
 .github/          GitHub actions
 pyproject.toml    Metadata, dependencies and configuration

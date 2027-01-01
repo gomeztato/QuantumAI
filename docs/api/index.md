@@ -7,4 +7,5 @@ Generated automatically from the docstrings of the code.
 
 quantumai
 ghz_example
+tools
 ```

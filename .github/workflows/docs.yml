@@ -1,4 +1,5 @@
-# Generates the documentation from the docstrings on every change to main and pull request.
+# Checks that all the code is documented and generates the documentation from its docstrings,
+# on every change to main and pull request.
 #
 # The result can always be downloaded from the run, as the "documentation" artifact. It is
 # only published on GitHub Pages if the repository variable PUBLISH_DOCS is "true", because
@@ -30,6 +31,8 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Check that all the code has complete docstrings
+        run: python tools/check_docstrings.py
       - name: Install Sphinx
         run: pip install ".[docs]"
       - name: Build (warnings are errors)

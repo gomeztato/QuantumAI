@@ -9,8 +9,8 @@ ROOT = DOCS.parent
 EXAMPLE = ROOT / "src" / "GHZExample"
 REPOSITORY = "https://github.com/gomeztato/QuantumAI"
 
-# The package and the modules of the example are imported to read their docstrings
-sys.path[:0] = [str(ROOT / "src"), str(EXAMPLE)]
+# The package, the example and the tools are imported to read their docstrings
+sys.path[:0] = [str(ROOT / "src"), str(EXAMPLE), str(ROOT / "tools")]
 
 project = "QuantumAI"
 author = "CESGA"
@@ -52,6 +52,11 @@ def include_example_readme(app, docname, source):
     """Use the README of the example as a page, so that it is written only once.
 
     Links to files of the repository are changed to their address on GitHub.
+
+    Args:
+        app (sphinx.application.Sphinx): The Sphinx application.
+        docname (str): Page being read.
+        source (list[str]): Its content, in a single element that is replaced.
     """
     if docname != "ghz_example":
         return
@@ -59,6 +64,14 @@ def include_example_readme(app, docname, source):
     text = text.replace("](images/", "](../src/GHZExample/images/")
 
     def to_github(match):
+        """Change a relative link to its address on GitHub.
+
+        Args:
+            match (re.Match): Link found in the README.
+
+        Returns:
+            str: The new link.
+        """
         path = (EXAMPLE / match.group(1)).resolve().relative_to(ROOT).as_posix()
         return f"]({REPOSITORY}/blob/main/{path})"
 
@@ -66,4 +79,9 @@ def include_example_readme(app, docname, source):
 
 
 def setup(app):
+    """Register the functions of this file in Sphinx, which calls it on starting.
+
+    Args:
+        app (sphinx.application.Sphinx): The Sphinx application.
+    """
     app.connect("source-read", include_example_readme)
