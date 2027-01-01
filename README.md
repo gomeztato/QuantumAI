@@ -1,6 +1,6 @@
 # QuantumAI
 
-Proyecto de computación cuántica e inteligencia artificial.
+Este proyecto explora el uso de IA para programar e investigar nuevos algoritmos de computación cuántica.
 
 ## Requisitos
 
@@ -27,6 +27,7 @@ pytest
 ```
 src/quantumai/   Código fuente del paquete
 tests/           Tests
+docs/images/     Imágenes de la documentación
 pyproject.toml   Metadatos, dependencias y configuración
 ```
 
@@ -38,3 +39,11 @@ Licensed under the EUPL
 
 Este proyecto se distribuye bajo la Licencia Pública de la Unión Europea
 (EUPL), versión 1.2. Consulta el texto completo en [LICENSE](LICENSE).
+
+---
+
+<p align="center">
+  <a href="https://www.cesga.es/">
+    <img src="docs/images/logo-cesga.png" alt="CESGA, Centro de Supercomputación de Galicia" width="300">
+  </a>
+</p>

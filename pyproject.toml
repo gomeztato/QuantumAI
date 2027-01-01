@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "quantumai"
 version = "0.1.0"
-description = "Proyecto de computación cuántica e inteligencia artificial"
+description = "Este proyecto explora el uso de IA para programar e investigar nuevos algoritmos de computación cuántica"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "EUPL-1.2"
