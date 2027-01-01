@@ -1,12 +1,20 @@
 # QuantumAI
 
-Este proyecto explora el uso de IA para programar e investigar nuevos algoritmos de computación cuántica.
+This project explores the use of AI to program and investigate new quantum computing algorithms.
 
-## Requisitos
+## Examples
 
-- Python 3.11 o superior
+| Example | Description |
+|---|---|
+| [GHZExample](src/GHZExample/README.md) | Prepares a 16-qubit GHZ state shared by 4 virtual QPUs on 4 nodes of the QMIO supercomputer, and verifies that the QPUs are entangled. It uses netQMPI and CUNQA, with one MPI process per QPU. |
 
-## Instalación
+Each example has its own requirements and instructions.
+
+## Requirements
+
+- Python 3.11 or later
+
+## Installation
 
 ```powershell
 python -m venv .venv
@@ -14,7 +22,7 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-En Linux o macOS, activa el entorno con `source .venv/bin/activate`.
+On Linux or macOS, activate the environment with `source .venv/bin/activate`.
 
 ## Tests
 
@@ -22,28 +30,29 @@ En Linux o macOS, activa el entorno con `source .venv/bin/activate`.
 pytest
 ```
 
-## Estructura
+## Structure
 
 ```
-src/quantumai/   Código fuente del paquete
-tests/           Tests
-docs/images/     Imágenes de la documentación
-pyproject.toml   Metadatos, dependencias y configuración
+src/quantumai/    Source code of the package
+src/GHZExample/   Example: GHZ state across 4 virtual QPUs
+tests/            Tests
+docs/images/      Documentation images
+pyproject.toml    Metadata, dependencies and configuration
 ```
 
-## Licencia
+## Licence
 
 Copyright © 2027 CESGA
 
 Licensed under the EUPL
 
-Este proyecto se distribuye bajo la Licencia Pública de la Unión Europea
-(EUPL), versión 1.2. Consulta el texto completo en [LICENSE](LICENSE).
+This project is distributed under the European Union Public Licence (EUPL),
+version 1.2. See the full text in [LICENSE](LICENSE).
 
 ---
 
 <p align="center">
   <a href="https://www.cesga.es/">
-    <img src="docs/images/logo-cesga.png" alt="CESGA, Centro de Supercomputación de Galicia" width="300">
+    <img src="docs/images/logo-cesga.png" alt="CESGA, Galicia Supercomputing Center" width="300">
   </a>
 </p>

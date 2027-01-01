@@ -1,0 +1,245 @@
+diff --git a/cunqa/result.py b/cunqa/result.py
+index ae45ced5..3d027b29 100644
+--- a/cunqa/result.py
++++ b/cunqa/result.py
+@@ -109,15 +109,37 @@ class Result:
+         else:
+             raise RuntimeError(f"The result format is unknown: no counts in it.")
+         
+-        if len(self._registers) == 1:
+-            return counts
++        return {self._split_registers(bitstring): count for bitstring, count in counts.items()}
+ 
++    @property
++    def memory(self) -> list[str]:
++        """
++        Outcome of every shot, in execution order and with the format of :py:attr:`counts`. It is 
++        only available if the circuit was run with ``memory=True``:
++
++            >>> qjob = run(circuit, qpu, shots=4, memory=True)
++            >>> qjob.result.memory
++            ['00', '11', '11', '00']
++
++        Each QPU returns only its own outcomes, as a real one would. Position ``i`` is the same shot 
++        in all the circuits that were run together with communications, so it is up to the program 
++        to correlate them:
++
++            >>> joint = Counter(zip(*(result.memory for result in gather(qjobs))))
++        """
++        if "memory" not in self._result:
++            raise RuntimeError("No shot by shot outcomes in the result: run the circuit with "
++                               "`memory=True`. Circuits without communications also need to be "
++                               "dynamic (mid-circuit classical control).")
++        return [self._split_registers(bitstring) for bitstring in self._result["memory"]]
++
++    def _split_registers(self, bitstring: str) -> str:
++        """Separates with blank spaces the bits of each classical register."""
+         lengths = [len(reg) for reg in self._registers.values()]
+-        if not lengths:
+-            return counts
++        if len(lengths) <= 1:
++            return bitstring
+         cuts = (0, *accumulate(lengths))
+-        return {' '.join(bitstring[i:j] for i, j in zip(cuts, cuts[1:])): 
+-                count for bitstring, count in counts.items()}
++        return ' '.join(bitstring[i:j] for i, j in zip(cuts, cuts[1:]))
+ 
+     @property
+     def time_taken(self) -> str:
+diff --git a/src/sim/backends/classical_comm/cc_executor.cpp b/src/sim/backends/classical_comm/cc_executor.cpp
+index edf650ac..37870d95 100644
+--- a/src/sim/backends/classical_comm/cc_executor.cpp
++++ b/src/sim/backends/classical_comm/cc_executor.cpp
+@@ -79,6 +79,7 @@ CCExecutor::CCExecutor() :
+ JSON CCExecutor::execute(const JSON& quantum_task)
+ {
+     std::map<std::string, std::size_t> meas_counter;
++    std::vector<std::string> meas_memory;
+     
+     if (auto it = quantum_task.find("config"); it != quantum_task.end())
+         simulator_->config = RunConfig(*it);
+@@ -98,17 +99,23 @@ JSON CCExecutor::execute(const JSON& quantum_task)
+     for (std::size_t i = 0; i < simulator_->config.shots; i++) {
+         simulator_->initialize();
+         execute_shot_(simulator_.get(), circuit, classical_channel_);
+-        meas_counter[simulator_->get_measures()]++;
++        const std::string measures = simulator_->get_measures();
++        meas_counter[measures]++;
++        if (simulator_->config.memory)
++            meas_memory.push_back(measures);
+         simulator_->clear();
+     } // End all shots
+     auto end = std::chrono::high_resolution_clock::now();
+     std::chrono::duration<float> duration = end - start;
+     float time_taken = duration.count();
+ 
+-    return {
++    JSON result = {
+         {"counts", meas_counter},
+         {"time_taken", time_taken}
+     };
++    if (simulator_->config.memory)
++        result["memory"] = meas_memory;
++    return result;
+ }
+ 
+ } // End of sim namespace
+diff --git a/src/sim/backends/no_comm/nc_executor.cpp b/src/sim/backends/no_comm/nc_executor.cpp
+index a8528ab6..669e1213 100644
+--- a/src/sim/backends/no_comm/nc_executor.cpp
++++ b/src/sim/backends/no_comm/nc_executor.cpp
+@@ -15,6 +15,7 @@ namespace sim {
+ JSON NCExecutor::custom_execute_()
+ {   
+     std::map<std::string, std::size_t> meas_counter;
++    std::vector<std::string> meas_memory;
+ 
+     auto& circuit = static_cast<DynamicCircuit&>(*last_circuit_);
+ 
+@@ -58,17 +59,23 @@ JSON NCExecutor::custom_execute_()
+ 
+         }
+ 
+-        meas_counter[simulator_->get_measures()]++;
++        const std::string measures = simulator_->get_measures();
++        meas_counter[measures]++;
++        if (simulator_->config.memory)
++            meas_memory.push_back(measures);
+         simulator_->clear();
+     }
+     auto end = std::chrono::high_resolution_clock::now();
+     std::chrono::duration<float> duration = end - start;
+     float time_taken = duration.count();
+ 
+-    return {
++    JSON result = {
+         {"counts", meas_counter},
+         {"time_taken", time_taken}
+     };
++    if (simulator_->config.memory)
++        result["memory"] = meas_memory;
++    return result;
+ }
+ 
+ } // End of sim namespace
+diff --git a/src/sim/backends/quantum_comm/qc_executor.cpp b/src/sim/backends/quantum_comm/qc_executor.cpp
+index f9c3a3ca..262dbe8e 100644
+--- a/src/sim/backends/quantum_comm/qc_executor.cpp
++++ b/src/sim/backends/quantum_comm/qc_executor.cpp
+@@ -24,6 +24,8 @@
+ namespace {
+ 
+ using MeasCounter = std::unordered_map<std::string, std::unordered_map<std::string, std::size_t>>;
++// Outcome of every shot, in order, kept apart for each QPU
++using MeasMemory = std::unordered_map<std::string, std::vector<std::string>>;
+ 
+ enum class BlockType {
+     NO_BLOCK,
+@@ -280,7 +282,8 @@ void update_measures_(
+     std::shared_ptr<cunqa::sim::Simulator> simulator,
+     const std::vector<QuantumTask>& quantum_tasks,
+     const std::vector<std::size_t>& zero_clbits,
+-    MeasCounter& meas_counter
++    MeasCounter& meas_counter,
++    MeasMemory& meas_memory
+ )
+ {
+     for (std::size_t t = 0; t < quantum_tasks.size(); ++t) {
+@@ -298,6 +301,9 @@ void update_measures_(
+         }
+         if (result != "")
+             meas_counter[quantum_tasks[t].config.qpu_id][result]++;
++        // Stored even if empty, so that position i is always shot i in every QPU
++        if (quantum_tasks[t].config.memory)
++            meas_memory[quantum_tasks[t].config.qpu_id].push_back(result);
+     }
+ }
+ 
+@@ -411,6 +417,7 @@ void QCExecutor::run()
+         }
+ 
+         MeasCounter meas_counter;
++        MeasMemory meas_memory;
+         InstructionStream stream(quantum_tasks, zero_clbits_, zero_qubits_);
+ 
+         auto start = std::chrono::high_resolution_clock::now();
+@@ -420,7 +427,7 @@ void QCExecutor::run()
+             execute_shot_(simulator_, stream, communication_qubits_);
+             stream.reset();
+ 
+-            update_measures_(simulator_, quantum_tasks, zero_clbits_, meas_counter);
++            update_measures_(simulator_, quantum_tasks, zero_clbits_, meas_counter, meas_memory);
+             simulator_->clear();
+         } // End of all shots
+         auto end = std::chrono::high_resolution_clock::now();
+@@ -433,6 +440,8 @@ void QCExecutor::run()
+                 {"counts", meas_counter[quantum_task.config.qpu_id]},
+                 {"time_taken", time_taken}
+             };
++            if (quantum_task.config.memory)
++                qpu_result["memory"] = meas_memory[quantum_task.config.qpu_id];
+             classical_channel_.send_info(qpu_result.dump(), quantum_task.config.qpu_id);
+         }
+     }
+diff --git a/src/sim/run_config.hpp b/src/sim/run_config.hpp
+index d9a634e1..6ef5d94b 100644
+--- a/src/sim/run_config.hpp
++++ b/src/sim/run_config.hpp
+@@ -17,6 +17,7 @@ struct RunConfig {
+     std::string method = "automatic";
+     bool avoid_parallelization;
+     bool is_dynamic;
++    bool memory = false; // Return this QPU's own outcome of every shot, in order
+     int num_clbits;
+     int seed;
+     std::vector<std::string> sending_to;
+@@ -33,6 +34,7 @@ struct RunConfig {
+         avoid_parallelization = config.at("avoid_parallelization");
+         is_dynamic = config.at("is_dynamic");
+         num_clbits = config.at("num_clbits");
++        memory = config.value("memory", false);
+         seed = config.contains("seed") ? config.at("seed").get<int>() : NO_SEED;
+         if (config.contains("sending_to"))
+             sending_to = config.at("sending_to").get<std::vector<std::string>>();
+@@ -45,6 +47,7 @@ struct RunConfig {
+         simulator_specifics.erase("method");
+         simulator_specifics.erase("avoid_parallelization");
+         simulator_specifics.erase("is_dynamic");
++        simulator_specifics.erase("memory");
+         simulator_specifics.erase("num_clbits");
+         simulator_specifics.erase("seed");
+         simulator_specifics.erase("sending_to");
+@@ -58,6 +61,7 @@ struct RunConfig {
+         json["method"] = method;
+         json["avoid_parallelization"] = avoid_parallelization;
+         json["is_dynamic"] = is_dynamic;
++        json["memory"] = memory;
+         json["num_clbits"] = num_clbits;
+         json["seed"] = seed;
+         json["sending_to"] = sending_to;
+diff --git a/tests/test_result.py b/tests/test_result.py
+index 922f45fb..2516f1da 100644
+--- a/tests/test_result.py
++++ b/tests/test_result.py
+@@ -97,3 +97,21 @@ def test_str_contains_id_counts_and_time_taken():
+     assert "counts" in s
+     assert "time_taken" in s
+     assert "0.1" in s
++
++
++def test_memory_keeps_shot_order():
++    result_dict = {"counts": {"0": 1, "1": 2}, "memory": ["1", "0", "1"], "time_taken": 0.5}
++    r = Result(result_dict, circ_id="circE", registers={"c": [0]})
++    assert r.memory == ["1", "0", "1"]
++
++
++def test_memory_for_multiple_registers():
++    result_dict = {"counts": {"00111": 1, "11010": 1}, "memory": ["11010", "00111"], "time_taken": 0.5}
++    r = Result(result_dict, circ_id="circF", registers={"c0": [0, 1, 2], "c1": [0, 1]})
++    assert r.memory == ["110 10", "001 11"]
++
++
++def test_memory_raises_when_not_requested():
++    r = Result({"counts": {"0": 1}, "time_taken": 0.5}, circ_id="circG", registers={"c": [0]})
++    with pytest.raises(RuntimeError):
++        r.memory

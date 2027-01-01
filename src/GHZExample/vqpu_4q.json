@@ -1,0 +1,5 @@
+{
+  "name": "vqpu_4q",
+  "description": "Virtual QPU with 4 data qubits and 1 communication qubit. No coupling map: every qubit is connected to all the others.",
+  "num_qubits": [4, 1]
+}

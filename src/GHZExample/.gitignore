@@ -1,0 +1,5 @@
+# Created when the example is installed and run
+env/
+logs/
+results/
+install-*.log
