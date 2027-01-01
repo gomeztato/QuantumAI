@@ -40,6 +40,7 @@ intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 html_theme = "furo"
 html_title = f"QuantumAI {release}"
 html_static_path = ["_static", "images"]
+html_extra_path = [str(ROOT / "src" / "GroverExample" / "html")]      # interactive pages
 html_css_files = ["custom.css"]
 html_theme_options = {
     # CESGA logo, at the top of the left sidebar
@@ -67,6 +68,9 @@ def include_readme(app, docname, source):
     folder = READMES[docname]
     text = (folder / "README.md").read_text(encoding="utf-8")
     text = text.replace("](images/", f"](../src/{folder.name}/images/")
+    # The interactive pages are copied next to this one
+    text = re.sub(r"\[([^\]]+)\]\(html/([^)]+)\)", r'<a href="\2">\1</a>', text)
+    text = text.replace("GitHub shows the code of these files instead of the page: download them and open them in a browser.\n", "")
 
     def to_github(match):
         """Change a relative link to its address on GitHub.

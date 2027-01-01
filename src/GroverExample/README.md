@@ -86,6 +86,26 @@ the communication protocol and are not counted here.
 *Gates in the 4 QPUs in each shot, and time of 1000 shots. The times depend on the simulator and
 say nothing about a real QPU.*
 
+### Interactive circuits
+
+These pages contain one layer of the search of `101101`, with its oracle and its diffuser, so they
+show every step of the algorithm. They can be explored step by step or one QPU at a time:
+
+| Version | Page | Operations | Columns |
+|---|---|---|---|
+| `mcz` | [grover_layer_mcz.html](html/grover_layer_mcz.html) | 96 | 53 |
+| `cz` | [grover_layer_cz.html](html/grover_layer_cz.html) | 288 | 150 |
+| `cx` | [grover_layer_cx.html](html/grover_layer_cx.html) | 204 | 115 |
+
+GitHub shows the code of these files instead of the page: download them and open them in a browser.
+They were created with [netQMPIVis](../netQMPIVis/README.md), which also works without a cluster.
+After running `git clone` and `git apply` as in `install.sh`:
+
+```bash
+PYTHONPATH=netqmpi netqmpivis -n 4 --name "One layer of distributed Grover, version cz" \
+    -o html/grover_layer_cz.html prog_grover.py --gates cz --layers 1
+```
+
 ## Requirements and installation
 
 This example uses the environment of the [GHZ example](../GHZExample/README.md), with the same

@@ -35,6 +35,7 @@ It creates `ghz.png` in the current folder.
 | `-f`, `--format` | One or more formats, separated by commas, instead of the extension | |
 | `-c`, `--columns` | Longest row, in columns. Longer circuits [continue below](#long-circuits); 0 is no limit | 20 |
 | `-r`, `--rows` | Most rows in each page. Longer drawings have [several pages](#long-circuits); 0 is no limit | 0 |
+| `--name` | Name of the circuit in the drawing | That of the program |
 | `--log-level` | `debug`, `info`, `warning` or `error` | `info` |
 
 Anything after the name of the program is passed to it as arguments. If the program creates

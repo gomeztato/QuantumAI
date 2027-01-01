@@ -632,3 +632,14 @@ def test_controlled_gate_under_condition():
     event = PageReader(netqmpivis.to_html(program)).data["events"][1]
     assert event["title"] == "Controlled Z, if c0"
     assert dict(event["details"]) == {"Rank": "0", "Condition": "c0 = 1", "Control": "q0, q1", "Target": "q2", "Column": "1"}
+
+
+def test_name(tmp_path):
+    """The name of the drawing can be chosen in the command line.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+    """
+    page = tmp_path / "page.html"
+    assert cli(["-n", "2", "--name", "My circuit", "-o", str(page), str(EXAMPLES / "teleport.py")]) == 0
+    assert PageReader(page.read_text(encoding="utf-8")).title == "My circuit, 2 ranks"

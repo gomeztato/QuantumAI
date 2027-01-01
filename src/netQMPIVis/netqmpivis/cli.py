@@ -39,7 +39,7 @@ def parse_args(argv=None):
         argv (list[str] | None): Arguments. By default, those of the process.
 
     Returns:
-        argparse.Namespace: ``ranks``, ``output``, ``format``, ``columns``, ``rows``, ``log_level``, ``script`` and ``args``.
+        argparse.Namespace: ``ranks``, ``output``, ``format``, ``columns``, ``rows``, ``name``, ``log_level``, ``script`` and ``args``.
     """
     parser = argparse.ArgumentParser(prog="netqmpivis", description="Draws the distributed circuit of a netQMPI program. "
                                      "The quantum part is not run, but the classical code of the program is.")
@@ -51,6 +51,7 @@ def parse_args(argv=None):
                         help=f"longest row; longer circuits continue below, and 0 is no limit (default: {COLUMNS})")
     parser.add_argument("-r", "--rows", type=int, default=0,
                         help="most rows in each page; longer drawings have several pages (default: 0, no limit)")
+    parser.add_argument("--name", help="name of the circuit in the drawing (default: that of the program)")
     parser.add_argument("--log-level", choices=LEVELS, default="info", help="amount of information (default: info)")
     parser.add_argument("script", help="netQMPI program with a main(env) function")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments of the program")
@@ -71,7 +72,7 @@ def main(argv=None):
     logging.basicConfig(format="%(levelname)s: %(message)s")
     log.setLevel(args.log_level.upper())
     try:
-        programs = trace(args.script, args.ranks, args.args)
+        programs = trace(args.script, args.ranks, args.args, args.name)
         paths = output_paths(args.output or Path(args.script).stem + ".png", len(programs))
         problems = []
         for program, path in zip(programs, paths):
