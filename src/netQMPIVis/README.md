@@ -1,0 +1,122 @@
+# netQMPIVis
+
+Draws the distributed quantum circuit of a [netQMPI](https://github.com/NetQIR/netqmpi)
+program. It shows the operations of every rank and how qubits move between them.
+
+The circuits are not run, so it works on any computer: no QPU, simulator or cluster is
+needed.
+
+![GHZ state shared by 3 ranks](images/ghz.png)
+
+*Drawing of [`examples/ghz.py`](examples/ghz.py) with 3 ranks.*
+
+## Installation
+
+It needs Python 3.10 or later. From the folder of this README:
+
+```bash
+pip install .
+```
+
+This also installs netQMPI 0.4 and matplotlib.
+
+## Usage
+
+```bash
+netqmpivis -n 3 examples/ghz.py
+```
+
+It creates `ghz.png` in the current folder.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-n`, `--ranks` | Number of ranks | Required |
+| `-o`, `--output` | Image to create: `.png`, `.svg` or `.pdf` | `<program>.png` |
+| `--log-level` | `debug`, `info`, `warning` or `error` | `info` |
+
+Anything after the name of the program is passed to it as arguments. If the program creates
+several circuits per rank, there is one numbered image for each.
+
+From Python, for example in a notebook:
+
+```python
+import netqmpivis
+
+figures = netqmpivis.draw("examples/ghz.py", size=3)    # or a main(env) function
+figures[0]
+```
+
+## Reading the drawings
+
+Each band is a rank, and time runs from left to right.
+
+| Symbol | Meaning |
+|---|---|
+| Blue arrow | A qubit is sent from one rank to another (`qsend` and `qrecv`, also inside `qscatter` and `qgather`) |
+| Orange solid arrows | A rank lends a qubit to others as a control (`expose`): from the owner (dot) to the receivers (squares) |
+| Orange dotted arrows | End of the loan (`unexpose`): each receiver returns a classical bit to the owner, which uses it to correct its qubit |
+| White box | Gate, or reset to the state 0 if it contains `\|0⟩` |
+| Green double arrow | Classical bits sent to another rank while the circuit runs (`send_bits`) |
+| `comm` wire | Communication qubit, in orange while it holds a lent qubit |
+| Green box, `M` with `c0` | Measurement into classical bit 0 |
+| `if c0` in or above a gate | Gate that is only applied if classical bit 0 is 1 |
+| Red | Communication with an error |
+
+Each communication has its name and direction next to it: `expose 0→1,2` means that rank 0
+lends a qubit to ranks 1 and 2. To get them as a list, use `--log-level debug`.
+
+Only the communication qubits that the program can use are shown, not those that netQMPI
+uses internally to send a qubit.
+
+## Finding errors
+
+Programs with communication errors are also drawn, with the errors in red. It detects a
+qubit that is sent but not received, or the opposite, a rank that does not call a collective
+operation, and ranks that wait for each other.
+
+```text
+$ netqmpivis -n 2 examples/missing_recv.py
+INFO: missing_recv: qubits sent: 0, qubits lent: 0, bit transfers: 0, columns: 3. Saved to missing_recv.png
+WARNING: rank 0 sends qubit 0 to rank 1, which does not receive it
+```
+
+![Program with a qubit that is not received](images/missing_recv.png)
+
+The exit code is 0 if everything is correct, 1 if some communication cannot take place and 2
+if the program cannot be drawn.
+
+## Classical bits
+
+netQMPIVis also draws programs in which a rank measures a qubit and another one applies a
+gate that depends on the outcome:
+
+![Teleportation written by hand](images/classical_bits.png)
+
+*Teleportation written by hand: rank 0 measures two qubits and rank 1 uses the outcomes to
+correct its own.*
+
+The operations `send_bits`, `recv_bits` and `c_if` belong to a prototype: netQMPI 0.4.0 does
+not include them. Bits that two ranks send and receive in a different order are also
+reported as an error.
+
+## Limitations
+
+- **The classical code of the program does run**, once per rank. Only draw programs that you
+  trust.
+- **There are no results.** If a program uses its outcomes to decide what to do next, only the
+  circuits created until then are drawn, with a warning.
+- Programs that need `comm.mpi`, such as the [GHZ example](../GHZExample/README.md) of this
+  project, are not supported, because it is not part of netQMPI.
+- Long circuits are drawn in a single row, so the image can be very wide. SVG or PDF are
+  better in that case.
+
+## Tests
+
+```bash
+pip install ".[test]"
+pytest
+```
+
+## Licence
+
+Part of QuantumAI, distributed under the [EUPL 1.2](../../LICENSE).

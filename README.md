@@ -8,7 +8,13 @@ This project explores the use of AI to program and investigate new quantum compu
 |---|---|
 | [GHZExample](src/GHZExample/README.md) | Prepares a 16-qubit GHZ state shared by 4 virtual QPUs on 4 nodes of the QMIO supercomputer, and verifies that the QPUs are entangled. It uses netQMPI and CUNQA, with one MPI process per QPU. |
 
-Each example has its own requirements and instructions.
+## Tools
+
+| Tool | Description |
+|---|---|
+| [netQMPIVis](src/netQMPIVis/README.md) | Draws the distributed quantum circuit of a netQMPI program, without running it. |
+
+Each example and tool has its own requirements and instructions.
 
 ## Requirements
 
@@ -55,6 +61,7 @@ and keeps it as a downloadable artifact of the run.
 ```
 src/quantumai/    Source code of the package
 src/GHZExample/   Example: GHZ state across 4 virtual QPUs
+src/netQMPIVis/   Tool: drawings of netQMPI programs
 tests/            Tests
 tools/            Scripts to maintain the project
 docs/             Documentation site and images

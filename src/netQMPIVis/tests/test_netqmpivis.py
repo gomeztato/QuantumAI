@@ -1,0 +1,317 @@
+"""Tests of netQMPIVis."""
+from pathlib import Path
+
+import pytest
+from matplotlib.patches import FancyBboxPatch
+
+import netqmpivis
+from netqmpi.sdk.operations import ClassicalControlledGate, Gate, Operation
+from netqmpivis.cli import main as cli
+from netqmpivis.drawing import format_angle
+from netqmpivis.layout import arrange
+from netqmpivis.tracer import TraceError, trace
+
+EXAMPLES = Path(__file__).parent.parent / "examples"
+
+
+class SendBits(Operation):
+    """Stand-in for the operation of the prototype of netQMPI.
+
+    Args:
+        cbits (list[int]): Classical bits.
+        dest_rank (int): Destination.
+        tag (str): Identifier of the transfer.
+    """
+
+    def __init__(self, cbits, dest_rank, tag):
+        super().__init__([])
+        self.cbits, self.dest_rank, self.tag = cbits, dest_rank, tag
+
+    def __repr__(self):
+        """Show the operation.
+
+        Returns:
+            str: Its name.
+        """
+        return "SendBits"
+
+
+class RecvBits(Operation):
+    """Stand-in for the operation of the prototype of netQMPI.
+
+    Args:
+        cbits (list[int]): Classical bits.
+        src_rank (int): Source.
+        tag (str): Identifier of the transfer.
+    """
+
+    def __init__(self, cbits, src_rank, tag):
+        super().__init__([])
+        self.cbits, self.src_rank, self.tag = cbits, src_rank, tag
+
+    def __repr__(self):
+        """Show the operation.
+
+        Returns:
+            str: Its name.
+        """
+        return "RecvBits"
+
+
+def layout_of(body, size=2, qubits=2):
+    """Trace a program with one circuit per rank and arrange it.
+
+    Args:
+        body (Callable): Receives the communicator and the circuit, and adds operations.
+        size (int): Number of ranks.
+        qubits (int): Qubits and classical bits of each circuit.
+
+    Returns:
+        netqmpivis.layout.Layout: The layout, which has also been drawn.
+    """
+    def main(env):
+        """Create the circuit.
+
+        Args:
+            env (netqmpi.sdk.environment.Environment): Environment of the rank.
+        """
+        with env.comm:
+            body(env.comm, env.create_circuit(num_qubits=qubits, num_clbits=qubits))
+
+    (program,) = trace(main, size)
+    netqmpivis.draw_program(program).canvas.draw()      # it must be possible to draw it
+    return arrange(program)
+
+
+def columns(layout, kind):
+    """Get the columns of the events of a kind.
+
+    Args:
+        layout (netqmpivis.layout.Layout): Layout.
+        kind (str): Kind of event.
+
+    Returns:
+        list[int]: Columns, in order.
+    """
+    return [e.column for e in layout.events if e.kind == kind]
+
+
+def test_transfer_joins_both_ranks():
+    """A send and its receive are one event, after the gate that prepares the qubit."""
+    layout = layout_of(lambda comm, c: (c.h(0), comm.qsend(c, [0], 1)) if comm.rank == 0
+                       else (comm.qrecv(c, [0], 0), c.measure(0, 0)))
+    (event,) = [e for e in layout.events if e.kind == "transfer"]
+    assert set(event.ops) == {0, 1} and not layout.problems
+    assert [e.column for e in layout.events] == [0, 1, 2]
+
+
+def test_independent_gates_share_column():
+    """Gates on different qubits are drawn at the same time."""
+    layout = layout_of(lambda comm, c: (c.h(0), c.x(1)))
+    assert columns(layout, "local") == [0, 0, 0, 0]
+
+
+def test_classical_condition_waits_for_measurement():
+    """A conditional gate goes after the measurement of its bit, even on another qubit."""
+    layout = layout_of(lambda comm, c: (c.h(0), c.measure(0, 0),
+                                        c.ops.add(ClassicalControlledGate([0], [Gate("X", [1])]))), size=1)
+    assert columns(layout, "local") == [0, 1, 2]
+
+
+def test_expose_window():
+    """The lent qubit is used between the start and the end of the loan."""
+    def body(comm, c):
+        """Lend a qubit from rank 0.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        control = comm.expose(c, 0, [1, 2], root=0)
+        if comm.rank:
+            c.cx(control, 0)
+        comm.unexpose(c, [1, 2], root=0)
+
+    layout = layout_of(body, size=3)
+    assert (columns(layout, "expose"), columns(layout, "local"), columns(layout, "unexpose")) == ([0], [1, 1], [2])
+    assert (1, 2) in layout.wires and (0, 2) not in layout.wires      # only receivers show it
+
+
+def test_direction():
+    """Each communication tells which ranks give and which ones receive."""
+    def body(comm, c):
+        """Send a qubit from rank 2 to rank 0 and lend one from rank 1 to the others.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        if comm.rank == 2:
+            comm.qsend(c, [0], 0)
+        elif comm.rank == 0:
+            comm.qrecv(c, [0], 2)
+        comm.expose(c, 1, [0, 2], root=1)
+        comm.unexpose(c, [0, 2], root=1)
+
+    found = [e.describe() for e in layout_of(body, size=3).events]
+    assert sorted(found) == ["expose 1→0,2", "qsend 2→0", "unexpose 0,2→1"]
+
+
+def test_measurements_stand_out():
+    """Measurements do not have the colour of the gates, and the legend explains it."""
+    figure = netqmpivis.draw_program(layout_of(lambda comm, c: (c.h(0), c.measure(0, 0)), size=1).program)
+    boxes = [p for p in figure.axes[0].patches if isinstance(p, FancyBboxPatch)]
+    gate, measurement = sorted(boxes, key=lambda p: p.get_x())
+    assert gate.get_facecolor() != measurement.get_facecolor()
+    assert gate.get_edgecolor() != measurement.get_edgecolor()
+    assert [t.get_text() for t in figure.legends[0].get_texts()] == ["measurement into a classical bit"]
+
+
+def test_legend_fits():
+    """The legend is inside the figure, even with all its entries."""
+    def body(comm, c):
+        """Use every kind of communication, one of them wrong.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        comm.expose(c, 0, [1], root=0)
+        comm.unexpose(c, [1], root=0)
+        if comm.rank == 0:
+            comm.qsend(c, [0], 1)
+            comm.qsend(c, [1], 1)
+        else:
+            comm.qrecv(c, [0], 0)
+
+    figure = netqmpivis.draw_program(layout_of(body).program)
+    figure.canvas.draw()
+    (legend,) = figure.legends
+    assert len(legend.get_texts()) == 4
+    assert legend.get_window_extent().y0 >= 0
+    drawing = figure.axes[0].get_window_extent()
+    assert legend.get_window_extent().y1 <= drawing.y0 + 1       # and below the drawing
+
+
+def test_classical_bits():
+    """Bits go from the measured qubit to the gate that depends on them, in that order."""
+    def body(comm, c):
+        """Measure qubit 1 of rank 0 and apply X on qubit 1 of rank 1 if it is 1.
+
+        Args:
+            comm (netqmpivis.tracer.TracingCommunicator): Communicator.
+            c (netqmpivis.tracer.TracedCircuit): Circuit.
+        """
+        if comm.rank == 0:
+            c.h(1).measure(1, 0)
+            c.ops.add(SendBits([0], 1, "b"))
+        else:
+            c.ops.add(RecvBits([1], 0, "b"))
+            c.ops.add(ClassicalControlledGate([1], [Gate("X", [1])]))
+
+    layout = layout_of(body)
+    (event,) = [e for e in layout.events if e.kind == "bits"]
+    assert event.describe() == "send_bits 0→1" and not layout.problems
+    assert event.rows == {0: [1], 1: [1]}
+    assert [e.column for e in layout.events] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("rank0, rank1, text", [
+    (lambda c: c.ops.add(SendBits([0], 1, "b")), lambda c: None, "does not receive them"),
+    (lambda c: None, lambda c: c.ops.add(RecvBits([0], 0, "b")), "does not send them"),
+    (lambda c: c.ops.add(SendBits([0], 1, "b")), lambda c: c.ops.add(RecvBits([0, 1], 0, "b")), "expects 2"),
+    (lambda c: (c.ops.add(SendBits([0], 1, "b")), c.qsend([0], 1)),
+     lambda c: (c.qrecv([0], 0), c.ops.add(RecvBits([0], 0, "b"))), "same order"),
+])
+def test_wrong_classical_bits(rank0, rank1, text):
+    """Errors in the transfer of bits are drawn and explained.
+
+    Args:
+        rank0 (Callable): Operations of rank 0.
+        rank1 (Callable): Operations of rank 1.
+        text (str): Part of the explanation.
+    """
+    (problem,) = layout_of(lambda comm, c: (rank1 if comm.rank else rank0)(c)).problems
+    assert text in problem
+
+
+def test_nothing_overlaps():
+    """No two events cover the same row in the same column."""
+    for name, size in (("ghz.py", 4), ("teleport.py", 2)):
+        (program,) = trace(EXAMPLES / name, size)
+        layout, seen = arrange(program), set()
+        for event in layout.events:
+            rows = [layout.wires[r, w] for r, wires in event.rows.items() for w in wires]
+            cells = {(event.column, r) for r in range(min(rows), max(rows) + 1)}
+            assert not cells & seen
+            seen |= cells
+
+
+@pytest.mark.parametrize("body, text", [
+    (lambda comm, c: comm.rank == 0 and comm.qsend(c, [0], 1), "does not receive it"),
+    (lambda comm, c: comm.rank == 0 and comm.qrecv(c, [0], 1), "does not send it"),
+    (lambda comm, c: comm.rank == 0 and comm.expose(c, 0, [1], root=0), "rank 1 does not call it"),
+    (lambda comm, c: (comm.qsend(c, [0], 1 - comm.rank), comm.qrecv(c, [0], 1 - comm.rank)), "deadlock"),
+])
+def test_problems_are_reported(body, text):
+    """Programs with communication errors are drawn and the error is explained.
+
+    Args:
+        body (Callable): Operations of the program.
+        text (str): Part of the explanation.
+    """
+    (problem,) = layout_of(body).problems
+    assert text in problem
+
+
+def test_collective_label():
+    """Transfers remember the collective they come from."""
+    layout = layout_of(lambda comm, c: comm.qgather(c, [0, 1] if comm.rank == 0 else [0], root=0))
+    assert [e.label for e in layout.events if e.kind == "transfer"] == ["qgather"]
+
+
+def test_program_that_needs_results():
+    """The circuits created before needing results are kept."""
+    def main(env):
+        """Use the results of the first circuit.
+
+        Args:
+            env (netqmpi.sdk.environment.Environment): Environment of the rank.
+        """
+        with env.comm:
+            env.create_circuit(1, 1).measure(0, 0)
+        env.comm.results[0]
+
+    assert len(trace(main, 2)) == 1
+
+
+def test_failing_program():
+    """A program that fails before creating circuits is an error."""
+    with pytest.raises(TraceError, match="rank 0: ZeroDivisionError"):
+        trace(lambda env: 1 / 0, 1)
+
+
+@pytest.mark.parametrize("value, text", [
+    (0, "0"), (3.141592653589793, "π"), (-2.356194490192345, "-3π/4"), (1.5707963267948966, "π/2"), (.3, "0.3"), (1e-9, "1e-09")])
+def test_format_angle(value, text):
+    """Simple fractions of pi are written as such.
+
+    Args:
+        value (float): Angle.
+        text (str): Expected text.
+    """
+    assert format_angle(value) == text
+
+
+@pytest.mark.parametrize("script, code", [("teleport.py", 0), ("missing_recv.py", 1), ("does_not_exist.py", 2)])
+def test_command_line(tmp_path, script, code):
+    """The exit code tells whether the program is correct.
+
+    Args:
+        tmp_path (pathlib.Path): Temporary folder.
+        script (str): Example to draw.
+        code (int): Expected exit code.
+    """
+    output = tmp_path / "drawing.svg"
+    assert cli(["-n", "2", "-o", str(output), str(EXAMPLES / script)]) == code
+    assert output.exists() == (code < 2)

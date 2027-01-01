@@ -6,11 +6,12 @@ from pathlib import Path
 
 DOCS = Path(__file__).parent.resolve()
 ROOT = DOCS.parent
-EXAMPLE = ROOT / "src" / "GHZExample"
+# Pages written in the README of each subproject
+READMES = {"ghz_example": ROOT / "src" / "GHZExample", "netqmpivis": ROOT / "src" / "netQMPIVis"}
 REPOSITORY = "https://github.com/gomeztato/QuantumAI"
 
-# The package, the example and the tools are imported to read their docstrings
-sys.path[:0] = [str(ROOT / "src"), str(EXAMPLE), str(ROOT / "tools")]
+# The code is imported to read its docstrings
+sys.path[:0] = [str(ROOT / "src"), *map(str, READMES.values()), str(ROOT / "tools")]
 
 project = "QuantumAI"
 author = "CESGA"
@@ -27,10 +28,12 @@ extensions = [
 exclude_patterns = ["_build"]
 myst_heading_anchors = 3
 
-# Only available on QMIO: replaced by stand-ins, as they are not needed to read docstrings
+# Replaced by stand-ins: some are only available on QMIO, and they are not needed to read docstrings
 autodoc_mock_imports = ["cunqa", "matplotlib", "mpi4py", "netqmpi"]
 autodoc_member_order = "bysource"
-autodoc_default_options = {"members": True, "undoc-members": True, "show-inheritance": True}
+# Nothing is left undocumented: tools/check_docstrings.py makes sure of it
+autodoc_default_options = {"members": True, "show-inheritance": True}
+napoleon_use_ivar = True        # attributes are described once, with their class
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
 html_theme = "furo"
@@ -44,12 +47,12 @@ html_theme_options = {
     "source_repository": REPOSITORY,
     "source_branch": "main",
     "source_directory": "docs/",
-    "top_of_page_buttons": [],     # the guide is written in the README of the example
+    "top_of_page_buttons": [],     # the guides are written in the READMEs
 }
 
 
-def include_example_readme(app, docname, source):
-    """Use the README of the example as a page, so that it is written only once.
+def include_readme(app, docname, source):
+    """Use the README of a subproject as a page, so that it is written only once.
 
     Links to files of the repository are changed to their address on GitHub.
 
@@ -58,10 +61,11 @@ def include_example_readme(app, docname, source):
         docname (str): Page being read.
         source (list[str]): Its content, in a single element that is replaced.
     """
-    if docname != "ghz_example":
+    if docname not in READMES:
         return
-    text = (EXAMPLE / "README.md").read_text(encoding="utf-8")
-    text = text.replace("](images/", "](../src/GHZExample/images/")
+    folder = READMES[docname]
+    text = (folder / "README.md").read_text(encoding="utf-8")
+    text = text.replace("](images/", f"](../src/{folder.name}/images/")
 
     def to_github(match):
         """Change a relative link to its address on GitHub.
@@ -72,7 +76,7 @@ def include_example_readme(app, docname, source):
         Returns:
             str: The new link.
         """
-        path = (EXAMPLE / match.group(1)).resolve().relative_to(ROOT).as_posix()
+        path = (folder / match.group(1)).resolve().relative_to(ROOT).as_posix()
         return f"]({REPOSITORY}/blob/main/{path})"
 
     source[0] = re.sub(r"(?<!!)\]\((?!https?:|#|\.\./src/)([^)]+)\)", to_github, text)
@@ -84,4 +88,4 @@ def setup(app):
     Args:
         app (sphinx.application.Sphinx): The Sphinx application.
     """
-    app.connect("source-read", include_example_readme)
+    app.connect("source-read", include_readme)
