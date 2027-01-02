@@ -8,6 +8,7 @@ This project explores the use of AI to program and investigate new quantum compu
 |---|---|
 | [GHZExample](src/GHZExample/README.md) | Prepares a 16-qubit GHZ state shared by 4 virtual QPUs on 4 nodes of the QMIO supercomputer, and verifies that the QPUs are entangled. It uses netQMPI and CUNQA, with one MPI process per QPU. |
 | [GroverExample](src/GroverExample/README.md) | Searches for a bit string with Grover's algorithm shared out among several virtual QPUs linked to a router, as in [Llovo et al., IEEE TQE 2025](https://doi.org/10.1109/TQE.2025.3619387). |
+| [IQFTExample](src/IQFTExample/README.md) | Applies the inverse quantum Fourier transform to a register shared out among 4 virtual QPUs, with less communication in exchange for a small error, as in [Cardama et al., 2026](https://arxiv.org/abs/2605.10710). |
 
 ## Tools
 
@@ -71,6 +72,7 @@ and keeps it as a downloadable artifact of the run.
 src/quantumai/    Source code of the package
 src/GHZExample/   Example: GHZ state across 4 virtual QPUs
 src/GroverExample/ Example: distributed Grover's search
+src/IQFTExample/  Example: distributed inverse Fourier transform
 src/netQMPIVis/   Tool: drawings of netQMPI programs
 patches/          Changes to CUNQA and netQMPI
 tests/            Tests

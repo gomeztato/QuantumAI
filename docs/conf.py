@@ -8,7 +8,7 @@ DOCS = Path(__file__).parent.resolve()
 ROOT = DOCS.parent
 # Pages written in the README of each subproject
 READMES = {"ghz_example": ROOT / "src" / "GHZExample", "grover_example": ROOT / "src" / "GroverExample",
-           "netqmpivis": ROOT / "src" / "netQMPIVis"}
+           "iqft_example": ROOT / "src" / "IQFTExample", "netqmpivis": ROOT / "src" / "netQMPIVis"}
 REPOSITORY = "https://github.com/gomeztato/QuantumAI"
 
 # The code is imported to read its docstrings
@@ -40,7 +40,7 @@ intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 html_theme = "furo"
 html_title = f"QuantumAI {release}"
 html_static_path = ["_static", "images"]
-html_extra_path = [str(ROOT / "src" / "GroverExample" / "html")]      # interactive pages
+html_extra_path = [str(ROOT / "src" / name / "html") for name in ("GroverExample", "IQFTExample")]   # interactive pages
 html_css_files = ["custom.css"]
 html_theme_options = {
     # CESGA logo, at the top of the left sidebar

@@ -2,7 +2,8 @@
 # with the oldest and a recent version of Python that each one supports. It also compiles the
 # TikZ drawings with LaTeX.
 #
-# GHZExample and GroverExample are not tested here: they need the QMIO supercomputer.
+# The examples are not run here, as they need the QMIO supercomputer. Only the parts that do not
+# use the QPUs are tested.
 name: Tests
 
 on:
