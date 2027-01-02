@@ -9,6 +9,7 @@ quantumai
 ghz_example
 grover_example
 iqft_example
+qpe_example
 netqmpivis
 tools
 ```
